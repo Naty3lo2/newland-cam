@@ -1,0 +1,905 @@
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, type ReactNode } from 'react'
+import { brand, resolveTag, type Tag } from '../config/brand'
+import {
+  deleteBlob,
+  deleteJobsite,
+  deleteUpload,
+  getBlob,
+  listJobsites,
+  listUploads,
+  putBlob,
+  putJobsite,
+  putUpload,
+} from '../lib/db'
+import { DriveClient } from '../lib/drive'
+import { nearestJobsite } from '../lib/geo'
+import { buildNoteUpload, buildPhotoUpload } from '../lib/ingest'
+import { mergeDriveJobsites } from '../lib/mergeJobsites'
+import { cleanFolderName, normalizeName } from '../lib/normalize'
+import { classifyUploadError, DriveAuthError } from '../lib/queuePolicy'
+import { sendToDrive } from '../lib/sendToDrive'
+import { connectionBanner } from '../lib/connection'
+import { allowedEmails, driveConfigured } from '../lib/env'
+import {
+  acceptAccessToken,
+  clearSession,
+  isIos,
+  isStandalone,
+  loadExpiredEmail,
+  loadSession,
+  markSessionExpired,
+  requestGoogleToken,
+  takeRedirectResult,
+} from '../lib/auth'
+import type { Jobsite, JobsiteDraft, UploadMeta } from '../types'
+import { openDumpPicker, openTakePicker } from './pickers'
+import {
+  AppContext,
+  type AppApi,
+  type AuthState,
+  type GeoState,
+  type Intent,
+  type NearbySite,
+  type Overlay,
+  type TabId,
+} from './useApp'
+
+const LAST_KEY = `${brand.storageKey}.lastJobsite`
+const SOURCE_KEY = `${brand.storageKey}.selectionSource`
+const INSTALL_KEY = `${brand.storageKey}.installDismissed`
+
+type State = {
+  tab: TabId
+  jobsites: Jobsite[]
+  uploads: UploadMeta[]
+  activeJobsiteId: string | null
+  selectionSource: 'manual' | 'gps' | null
+  nearby: NearbySite | null
+  tag: Tag | null
+  geo: GeoState
+  auth: AuthState
+  online: boolean
+  overlay: Overlay
+  intent: Intent | null
+  assignIds: string[]
+  editJobsiteId: string | null
+  editReturn: 'jobsites' | null
+  reviewIds: string[]
+  previewUrls: Record<string, string>
+  activeBatchId: string | null
+  reading: { done: number; total: number } | null
+  syncing: boolean
+  driveWarning: string | null
+  driveInfo: string | null
+  toast: string | null
+  installHint: boolean
+}
+
+type Action = Partial<State> | ((state: State) => Partial<State>)
+
+function reduce(state: State, action: Action): State {
+  const patch = typeof action === 'function' ? action(state) : action
+  return { ...state, ...patch }
+}
+
+function initialAuth(): AuthState {
+  if (!driveConfigured()) return { status: 'unconfigured' }
+  if (allowedEmails().length === 0) return { status: 'needs_allowlist' }
+  const session = loadSession()
+  if (session) return { status: 'signed_in', email: session.email, expiresAt: session.expiresAt }
+  if (loadExpiredEmail()) return { status: 'expired' }
+  return { status: 'signed_out' }
+}
+
+function rememberSelection(id: string, source: 'manual' | 'gps'): void {
+  localStorage.setItem(LAST_KEY, id)
+  localStorage.setItem(SOURCE_KEY, source)
+}
+
+function devicePoint(geo: GeoState): { latitude: number; longitude: number } | null {
+  if (geo.status !== 'ready') return null
+  return { latitude: geo.latitude, longitude: geo.longitude }
+}
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [state, dispatch] = useReducer(reduce, undefined, (): State => {
+    const storedId = localStorage.getItem(LAST_KEY)
+    const storedSource = localStorage.getItem(SOURCE_KEY) === 'gps' ? 'gps' : 'manual'
+    return {
+      tab: 'camera',
+      jobsites: [],
+      uploads: [],
+      activeJobsiteId: storedId,
+      selectionSource: storedId ? storedSource : null,
+      nearby: null,
+      tag: null,
+      geo: { status: 'idle' },
+      auth: initialAuth(),
+      online: navigator.onLine,
+      overlay: null,
+      intent: null,
+      assignIds: [],
+      editJobsiteId: null,
+      editReturn: null,
+      reviewIds: [],
+      previewUrls: {},
+      activeBatchId: null,
+      reading: null,
+      syncing: false,
+      driveWarning: null,
+      driveInfo: null,
+      toast: null,
+      installHint: false,
+    }
+  })
+  const stateRef = useRef(state)
+  const pumpRef = useRef<() => Promise<void>>(async () => undefined)
+  const syncRef = useRef<(token?: string) => Promise<void>>(async () => undefined)
+  const driveRef = useRef<DriveClient | null>(null)
+  const pumping = useRef(false)
+
+  function replaceUpload(item: UploadMeta): void {
+    dispatch((current) => ({
+      uploads: current.uploads.some((upload) => upload.id === item.id)
+        ? current.uploads.map((upload) => (upload.id === item.id ? item : upload))
+        : [item, ...current.uploads],
+    }))
+  }
+
+  async function syncFromDrive(token?: string): Promise<void> {
+    const access = token ?? loadSession()?.accessToken
+    if (!access) return
+    dispatch({ syncing: true })
+    try {
+      const drive = new DriveClient(access)
+      const inspected = await drive.inspectJobs()
+      const merged = mergeDriveJobsites(
+        stateRef.current.jobsites,
+        inspected.folders,
+        Date.now(),
+        () => crypto.randomUUID(),
+      )
+      await Promise.all(merged.map((jobsite) => putJobsite(jobsite)))
+      const added = merged.length - stateRef.current.jobsites.length
+      dispatch({
+        jobsites: merged.sort((a, b) => b.lastUsedAt - a.lastUsedAt),
+        syncing: false,
+        driveWarning: inspected.warning,
+        driveInfo: inspected.info,
+        toast:
+          inspected.folders.length > 0
+            ? `Synced ${inspected.folders.length} jobsite folder${inspected.folders.length === 1 ? '' : 's'} from Drive.`
+            : inspected.info ?? (added > 0 ? 'Jobsites updated from Drive.' : 'Drive folders checked.'),
+      })
+    } catch (error) {
+      const authExpired = error instanceof DriveAuthError
+      if (authExpired) {
+        markSessionExpired()
+        driveRef.current = null
+      }
+      dispatch({
+        syncing: false,
+        auth: authExpired ? { status: 'expired' } : stateRef.current.auth,
+        toast: authExpired
+          ? 'Google Drive sign-in expired. Reconnect to sync.'
+          : error instanceof Error
+            ? error.message
+            : 'Could not sync Drive folders.',
+      })
+    }
+  }
+
+  async function pump(): Promise<void> {
+    if (pumping.current) return
+    const session = loadSession()
+    if (!session || !navigator.onLine) return
+    if (stateRef.current.auth.status !== 'signed_in') return
+    pumping.current = true
+    if (!driveRef.current) driveRef.current = new DriveClient(session.accessToken)
+    const drive = driveRef.current
+    try {
+      for (;;) {
+        if (!loadSession() || !navigator.onLine) break
+        const all = await listUploads()
+        const now = Date.now()
+        const next = all
+          .filter(
+            (item) =>
+              item.status === 'queued' &&
+              item.jobsiteId &&
+              (item.retryAfter == null || item.retryAfter <= now),
+          )
+          .sort((a, b) => a.createdAt - b.createdAt)[0]
+        if (!next) break
+        const claimed: UploadMeta = { ...next, status: 'uploading', progress: 0.02, error: null }
+        await putUpload(claimed)
+        replaceUpload(claimed)
+        const blob = await getBlob(claimed.id)
+        const jobsite = (await listJobsites()).find((item) => item.id === claimed.jobsiteId)
+        if (!blob || !jobsite || !claimed.jobsiteId) {
+          const failed: UploadMeta = {
+            ...claimed,
+            status: 'failed',
+            progress: 0,
+            error: !blob
+              ? 'The file is missing on this phone. Take or dump it again.'
+              : 'That jobsite is no longer on this phone.',
+          }
+          await putUpload(failed)
+          replaceUpload(failed)
+          continue
+        }
+        try {
+          let lastProgress = 0
+          const result = await sendToDrive(
+            drive,
+            claimed,
+            blob,
+            jobsite,
+            (value) => {
+              const tick = Date.now()
+              if (value < 1 && tick - lastProgress < 250) return
+              lastProgress = tick
+              const progressing = { ...claimed, progress: value }
+              void putUpload(progressing)
+              replaceUpload(progressing)
+            },
+            async (folderId, folderName) => {
+              const updated: Jobsite = { ...jobsite, driveFolderId: folderId, driveFolderName: folderName }
+              await putJobsite(updated)
+              dispatch((current) => ({
+                jobsites: current.jobsites.map((item) => (item.id === updated.id ? updated : item)),
+              }))
+            },
+          )
+          if (drive.warning.current) dispatch({ driveWarning: drive.warning.current })
+          const settled: UploadMeta = {
+            ...claimed,
+            status: result.duplicate ? 'duplicate' : 'done',
+            progress: 1,
+            driveFileId: result.driveFileId || null,
+            error: null,
+            keepBlob: false,
+          }
+          await deleteBlob(claimed.id)
+          await putUpload(settled)
+          replaceUpload(settled)
+        } catch (error) {
+          const decision = classifyUploadError(error, claimed.attempts + 1, Date.now())
+          const updated: UploadMeta = {
+            ...claimed,
+            status: decision.status,
+            attempts: decision.attempts,
+            retryAfter: decision.retryAfter,
+            error: decision.error,
+            progress: 0,
+          }
+          await putUpload(updated)
+          replaceUpload(updated)
+          if (decision.authExpired) {
+            markSessionExpired()
+            driveRef.current = null
+            dispatch({ auth: { status: 'expired' } })
+          }
+          if (decision.retryAfter != null) {
+            const wait = Math.max(500, decision.retryAfter - Date.now())
+            window.setTimeout(() => void pumpRef.current(), wait)
+          }
+          if (decision.stop) break
+        }
+      }
+    } finally {
+      pumping.current = false
+    }
+  }
+
+  useLayoutEffect(() => {
+    stateRef.current = state
+    syncRef.current = syncFromDrive
+    pumpRef.current = pump
+  })
+
+  useEffect(() => {
+    let cancel = false
+    void (async () => {
+      const [jobsites, uploads] = await Promise.all([listJobsites(), listUploads()])
+      if (cancel) return
+      const storedId = localStorage.getItem(LAST_KEY)
+      const active = jobsites.some((jobsite) => jobsite.id === storedId) ? storedId : null
+      dispatch({
+        jobsites,
+        uploads,
+        activeJobsiteId: active,
+        selectionSource: active ? (localStorage.getItem(SOURCE_KEY) === 'gps' ? 'gps' : 'manual') : null,
+        installHint: isIos() && !isStandalone() && localStorage.getItem(INSTALL_KEY) !== '1',
+      })
+      const redirect = takeRedirectResult()
+      if (redirect?.type === 'success') {
+        try {
+          const accepted = await acceptAccessToken(redirect.accessToken, redirect.expiresIn, redirect.scope)
+          if (cancel) return
+          if (!accepted.ok) {
+            dispatch({
+              auth: accepted.reason === 'scope' ? { status: 'missing_scope' } : { status: 'denied', email: accepted.email ?? '' },
+            })
+          } else {
+            dispatch({
+              auth: { status: 'signed_in', email: accepted.session.email, expiresAt: accepted.session.expiresAt },
+              toast: `Connected as ${accepted.session.email}`,
+            })
+            void syncRef.current(accepted.session.accessToken)
+            void pumpRef.current()
+          }
+        } catch (error) {
+          dispatch({
+            auth: { status: 'signed_out' },
+            toast: error instanceof Error ? error.message : 'Google sign-in failed.',
+          })
+        }
+      } else if (redirect?.type === 'error') {
+        dispatch({
+          auth: { status: 'signed_out' },
+          toast: redirect.error === 'access_denied' ? 'Google sign-in was cancelled.' : 'Google sign-in failed.',
+        })
+      } else if (redirect?.type === 'state_mismatch') {
+        dispatch({
+          auth: { status: 'signed_out' },
+          toast: 'Google sign-in could not be verified. Try connecting again.',
+        })
+      } else if (loadSession()) {
+        void syncRef.current()
+        void pumpRef.current()
+      }
+    })()
+    return () => {
+      cancel = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!navigator.geolocation) {
+      dispatch({ geo: { status: 'unavailable' } })
+      return
+    }
+    dispatch({ geo: { status: 'locating' } })
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        dispatch({
+          geo: {
+            status: 'ready',
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            accuracy: Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : null,
+          },
+        })
+      },
+      (error) => {
+        dispatch({ geo: { status: error.code === error.PERMISSION_DENIED ? 'denied' : 'unavailable' } })
+      },
+      { enableHighAccuracy: true, timeout: 12_000, maximumAge: 60_000 },
+    )
+  }, [])
+
+  useEffect(() => {
+    const onOnline = () => {
+      dispatch({ online: true })
+      void pumpRef.current()
+    }
+    const onOffline = () => dispatch({ online: false })
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!state.toast) return
+    const id = window.setTimeout(() => dispatch({ toast: null }), 4200)
+    return () => window.clearTimeout(id)
+  }, [state.toast])
+
+  useEffect(() => {
+    if (state.geo.status !== 'ready') return
+    const nearest = nearestJobsite(state.jobsites, state.geo, brand.matchRadiusMeters)
+    if (!state.activeJobsiteId && nearest) {
+      rememberSelection(nearest.jobsite.id, 'gps')
+      dispatch({ activeJobsiteId: nearest.jobsite.id, selectionSource: 'gps', nearby: null })
+      return
+    }
+    const nextNearby: NearbySite | null =
+      state.activeJobsiteId && nearest && nearest.jobsite.id !== state.activeJobsiteId
+        ? { id: nearest.jobsite.id, name: nearest.jobsite.name, distanceMeters: nearest.distanceMeters }
+        : null
+    const same =
+      (nextNearby == null && state.nearby == null) ||
+      (nextNearby != null &&
+        state.nearby != null &&
+        nextNearby.id === state.nearby.id &&
+        Math.abs(nextNearby.distanceMeters - state.nearby.distanceMeters) < 1)
+    if (!same) dispatch({ nearby: nextNearby })
+  }, [state.geo, state.jobsites, state.activeJobsiteId, state.nearby])
+
+  function revokePreviews(urls: Record<string, string>): void {
+    for (const url of Object.values(urls)) {
+      if (url) URL.revokeObjectURL(url)
+    }
+  }
+
+  async function updatePhotos(ids: string[], patch: { jobsiteId?: string | null; tag?: Tag }): Promise<void> {
+    const idSet = new Set(ids)
+    const jobsite =
+      patch.jobsiteId != null ? stateRef.current.jobsites.find((item) => item.id === patch.jobsiteId) : undefined
+    const next = stateRef.current.uploads.map((item) => {
+      if (!idSet.has(item.id)) return item
+      const jobsiteChanged = patch.jobsiteId !== undefined
+      return {
+        ...item,
+        jobsiteId: jobsiteChanged ? (patch.jobsiteId ?? null) : item.jobsiteId,
+        jobsiteName: jobsiteChanged ? (jobsite?.name ?? null) : item.jobsiteName,
+        tag: patch.tag ?? item.tag,
+        suggestionSource: jobsiteChanged ? 'selected' : item.suggestionSource,
+        distanceMeters: jobsiteChanged ? null : item.distanceMeters,
+        hint: jobsiteChanged
+          ? item.gpsSource === 'exif'
+            ? 'You picked this project. The photo location is still stored with the file.'
+            : 'You picked this project. Where you are standing was not used.'
+          : item.hint,
+      } satisfies UploadMeta
+    })
+    dispatch({ uploads: next })
+    await Promise.all(next.filter((item) => idSet.has(item.id)).map((item) => putUpload(item)))
+  }
+
+  function selectJobsite(id: string): void {
+    const current = stateRef.current
+    if (current.assignIds.length > 0) {
+      void updatePhotos(current.assignIds, { jobsiteId: id })
+      dispatch({ overlay: 'dump', assignIds: [], intent: null })
+      return
+    }
+    const jobsite = current.jobsites.find((item) => item.id === id)
+    if (!jobsite) return
+    const updated = { ...jobsite, lastUsedAt: Date.now() }
+    void putJobsite(updated)
+    rememberSelection(id, 'manual')
+    const intent = current.intent
+    dispatch((snapshot) => ({
+      jobsites: snapshot.jobsites.map((item) => (item.id === id ? updated : item)),
+      activeJobsiteId: id,
+      selectionSource: 'manual',
+      nearby: snapshot.nearby?.id === id ? null : snapshot.nearby,
+      intent: null,
+      overlay: intent === 'voice' ? 'voice' : null,
+    }))
+    if (intent === 'take') openTakePicker()
+    if (intent === 'dump') openDumpPicker()
+  }
+
+  function saveJobsite(draft: JobsiteDraft): void {
+    const name = cleanFolderName(draft.name)
+    if (!name) {
+      dispatch({ toast: 'Give the jobsite a name.' })
+      return
+    }
+    const current = stateRef.current
+    const duplicate = current.jobsites.find(
+      (jobsite) => normalizeName(jobsite.name) === normalizeName(name) && jobsite.id !== draft.id,
+    )
+    if (duplicate) {
+      dispatch({ toast: `${duplicate.name} is already on this phone.` })
+      return
+    }
+    const existing = draft.id ? current.jobsites.find((jobsite) => jobsite.id === draft.id) : undefined
+    const id = existing?.id ?? crypto.randomUUID()
+    const now = Date.now()
+    const jobsite: Jobsite = {
+      id,
+      name,
+      address: draft.address.trim(),
+      latitude: draft.latitude,
+      longitude: draft.longitude,
+      driveFolderId: existing?.driveFolderId ?? null,
+      driveFolderName: existing?.driveFolderName ?? null,
+      createdAt: existing?.createdAt ?? now,
+      lastUsedAt: now,
+    }
+    void putJobsite(jobsite)
+    rememberSelection(id, 'manual')
+    if (current.assignIds.length > 0 && !existing) {
+      void updatePhotos(current.assignIds, { jobsiteId: id })
+      dispatch((snapshot) => ({
+        jobsites: [jobsite, ...snapshot.jobsites],
+        activeJobsiteId: id,
+        selectionSource: 'manual',
+        assignIds: [],
+        intent: null,
+        overlay: 'dump',
+        editJobsiteId: null,
+      }))
+      return
+    }
+    const intent = current.intent
+    const backToList = Boolean(existing) && current.editReturn === 'jobsites' && !intent
+    dispatch((snapshot) => ({
+      jobsites: existing
+        ? snapshot.jobsites.map((item) => (item.id === id ? jobsite : item))
+        : [jobsite, ...snapshot.jobsites],
+      activeJobsiteId: id,
+      selectionSource: 'manual',
+      intent: null,
+      editJobsiteId: null,
+      overlay: intent === 'voice' ? 'voice' : backToList ? 'jobsites' : null,
+    }))
+    if (intent === 'take') openTakePicker()
+    if (intent === 'dump') openDumpPicker()
+  }
+
+  function removeJobsite(id: string): void {
+    const current = stateRef.current
+    const jobsite = current.jobsites.find((item) => item.id === id)
+    if (!jobsite) return
+    if (jobsite.driveFolderId) {
+      dispatch({ toast: 'This jobsite is already in Drive. It stays in the list so uploads do not fork a second folder.' })
+      return
+    }
+    if (current.uploads.some((item) => item.jobsiteId === id && item.status !== 'done' && item.status !== 'duplicate')) {
+      dispatch({ toast: 'Send or discard the queued photos for this jobsite first.' })
+      return
+    }
+    void deleteJobsite(id)
+    if (localStorage.getItem(LAST_KEY) === id) localStorage.removeItem(LAST_KEY)
+    dispatch((snapshot) => ({
+      jobsites: snapshot.jobsites.filter((item) => item.id !== id),
+      activeJobsiteId: snapshot.activeJobsiteId === id ? null : snapshot.activeJobsiteId,
+      overlay: null,
+    }))
+  }
+
+  async function onTakeFiles(files: File[]): Promise<void> {
+    const file = files[0]
+    if (!file) return
+    const current = stateRef.current
+    const selected = current.jobsites.find((item) => item.id === current.activeJobsiteId) ?? null
+    if (!selected) {
+      dispatch({ toast: 'Choose a jobsite before taking photos.', overlay: 'jobsites', intent: 'take' })
+      return
+    }
+    const batchId = current.overlay === 'capture' && current.activeBatchId ? current.activeBatchId : crypto.randomUUID()
+    const built = await buildPhotoUpload({
+      file,
+      mode: 'capture',
+      device: devicePoint(current.geo),
+      jobsites: current.jobsites,
+      selected,
+      tag: current.tag,
+      batchId,
+    })
+    if (built.skipped === 'duplicate') {
+      dispatch({ toast: 'That photo is already queued for this jobsite.' })
+      return
+    }
+    if (built.skipped === 'failed-existing') {
+      dispatch({ toast: 'That photo is already in Uploads and needs a retry.', tab: 'uploads' })
+      return
+    }
+    await putUpload(built.meta)
+    await putBlob(built.meta.id, built.blob)
+    const url = URL.createObjectURL(built.blob)
+    dispatch((snapshot) => ({
+      uploads: [built.meta, ...snapshot.uploads.filter((item) => item.id !== built.meta.id)],
+      overlay: 'capture',
+      activeBatchId: batchId,
+      reviewIds: snapshot.overlay === 'capture' ? [...snapshot.reviewIds, built.meta.id] : [built.meta.id],
+      previewUrls: { ...snapshot.previewUrls, [built.meta.id]: url },
+    }))
+  }
+
+  async function onDumpFiles(files: File[]): Promise<void> {
+    if (files.length === 0) return
+    const batchId = crypto.randomUUID()
+    const current = stateRef.current
+    const selected = current.jobsites.find((item) => item.id === current.activeJobsiteId) ?? null
+    const metas: UploadMeta[] = []
+    const previews: Record<string, string> = {}
+    let skipped = 0
+    dispatch({ reading: { done: 0, total: files.length } })
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index]
+      if (!file) continue
+      dispatch({ reading: { done: index, total: files.length } })
+      const built = await buildPhotoUpload({
+        file,
+        mode: 'dump',
+        device: null,
+        jobsites: stateRef.current.jobsites,
+        selected,
+        tag: stateRef.current.tag,
+        batchId,
+      })
+      if (built.skipped || metas.some((item) => item.contentHash === built.meta.contentHash)) {
+        skipped += 1
+        continue
+      }
+      await putUpload(built.meta)
+      await putBlob(built.meta.id, built.blob)
+      previews[built.meta.id] = URL.createObjectURL(built.blob)
+      metas.push(built.meta)
+      await new Promise((resolve) => window.setTimeout(resolve, 0))
+    }
+    dispatch((snapshot) => ({
+      reading: null,
+      uploads: [...metas, ...snapshot.uploads],
+      overlay: metas.length > 0 ? 'dump' : snapshot.overlay,
+      reviewIds: metas.map((item) => item.id),
+      previewUrls: { ...snapshot.previewUrls, ...previews },
+      activeBatchId: batchId,
+      toast:
+        skipped > 0
+          ? `Skipped ${skipped} photo${skipped === 1 ? '' : 's'} already on this phone.`
+          : metas.length === 0
+            ? 'Nothing new to add.'
+            : snapshot.toast,
+    }))
+  }
+
+  async function sendDrafts(ids: string[]): Promise<void> {
+    const idSet = new Set(ids)
+    const chosen = stateRef.current.uploads.filter((item) => idSet.has(item.id))
+    if (chosen.length === 0) return
+    if (chosen.some((item) => !item.jobsiteId)) {
+      dispatch({ toast: 'Every photo needs a jobsite before it can be queued.' })
+      return
+    }
+    const queued = chosen.map((item) => ({
+      ...item,
+      status: 'queued' as const,
+      error: null,
+      attempts: 0,
+      retryAfter: null,
+    }))
+    await Promise.all(queued.map((item) => putUpload(item)))
+    const urls = stateRef.current.previewUrls
+    revokePreviews(urls)
+    const connected = stateRef.current.auth.status === 'signed_in'
+    dispatch((snapshot) => ({
+      uploads: snapshot.uploads.map((item) => queued.find((next) => next.id === item.id) ?? item),
+      overlay: null,
+      reviewIds: [],
+      previewUrls: {},
+      activeBatchId: null,
+      tab: 'uploads',
+      toast: connected
+        ? `Queued ${queued.length} for Google Drive.`
+        : `Saved ${queued.length} on this phone. Nothing is marked sent until Google Drive is connected.`,
+    }))
+    void pumpRef.current()
+  }
+
+  async function discardDrafts(ids: string[]): Promise<void> {
+    const idSet = new Set(ids)
+    await Promise.all([...idSet].map((id) => deleteUpload(id)))
+    const urls = { ...stateRef.current.previewUrls }
+    for (const id of idSet) {
+      const url = urls[id]
+      if (url) URL.revokeObjectURL(url)
+      delete urls[id]
+    }
+    dispatch((snapshot) => ({
+      uploads: snapshot.uploads.filter((item) => !idSet.has(item.id)),
+      reviewIds: snapshot.reviewIds.filter((id) => !idSet.has(id)),
+      previewUrls: urls,
+      overlay: snapshot.reviewIds.every((id) => idSet.has(id)) ? null : snapshot.overlay,
+    }))
+  }
+
+  async function openDraftReview(): Promise<void> {
+    const drafts = stateRef.current.uploads.filter((item) => item.status === 'draft' && item.kind === 'photo')
+    if (drafts.length === 0) {
+      dispatch({ toast: 'No unsent photos.' })
+      return
+    }
+    const previews: Record<string, string> = {}
+    for (const draft of drafts) {
+      const blob = await getBlob(draft.id)
+      if (blob) previews[draft.id] = URL.createObjectURL(blob)
+    }
+    revokePreviews(stateRef.current.previewUrls)
+    dispatch({
+      overlay: 'dump',
+      reviewIds: drafts.map((item) => item.id),
+      previewUrls: previews,
+    })
+  }
+
+  async function retry(id: string): Promise<void> {
+    const item = stateRef.current.uploads.find((upload) => upload.id === id)
+    if (!item) return
+    const queued: UploadMeta = { ...item, status: 'queued', error: null, attempts: 0, retryAfter: null }
+    await putUpload(queued)
+    replaceUpload(queued)
+    void pumpRef.current()
+  }
+
+  async function retryFailed(): Promise<void> {
+    const failed = stateRef.current.uploads.filter((item) => item.status === 'failed')
+    await Promise.all(
+      failed.map((item) => putUpload({ ...item, status: 'queued', error: null, attempts: 0, retryAfter: null })),
+    )
+    dispatch((snapshot) => ({
+      uploads: snapshot.uploads.map((item) =>
+        item.status === 'failed' ? { ...item, status: 'queued', error: null, attempts: 0, retryAfter: null } : item,
+      ),
+    }))
+    void pumpRef.current()
+  }
+
+  async function clearFinished(): Promise<void> {
+    const finished = stateRef.current.uploads.filter((item) => item.status === 'done' || item.status === 'duplicate')
+    await Promise.all(finished.map((item) => deleteUpload(item.id)))
+    const ids = new Set(finished.map((item) => item.id))
+    dispatch((snapshot) => ({ uploads: snapshot.uploads.filter((item) => !ids.has(item.id)) }))
+  }
+
+  async function saveNote(text: string): Promise<void> {
+    const trimmed = text.trim()
+    if (!trimmed) {
+      dispatch({ toast: 'Write or dictate a note first.' })
+      return
+    }
+    const jobsite = stateRef.current.jobsites.find((item) => item.id === stateRef.current.activeJobsiteId)
+    if (!jobsite) {
+      dispatch({ toast: 'Choose a jobsite for this note.', overlay: 'jobsites', intent: 'voice' })
+      return
+    }
+    const built = await buildNoteUpload({ text: trimmed, jobsite })
+    await putUpload(built.meta)
+    await putBlob(built.meta.id, built.blob)
+    const connected = stateRef.current.auth.status === 'signed_in'
+    dispatch((snapshot) => ({
+      uploads: [built.meta, ...snapshot.uploads],
+      overlay: null,
+      toast: connected
+        ? `Note queued for ${jobsite.name}.`
+        : `Note saved on this phone for ${jobsite.name}. It is not in Drive yet.`,
+    }))
+    void pumpRef.current()
+  }
+
+  async function signIn(prompt: 'select_account' | 'consent' = 'select_account'): Promise<void> {
+    const previous = stateRef.current.auth
+    dispatch({ auth: { status: 'signing_in' } })
+    try {
+      const result = await requestGoogleToken(prompt)
+      if (result.type === 'redirect') return
+      const accepted = await acceptAccessToken(result.accessToken, result.expiresIn, result.scope)
+      if (!accepted.ok) {
+        dispatch({
+          auth: accepted.reason === 'scope' ? { status: 'missing_scope' } : { status: 'denied', email: accepted.email ?? '' },
+        })
+        return
+      }
+      dispatch({
+        auth: { status: 'signed_in', email: accepted.session.email, expiresAt: accepted.session.expiresAt },
+        toast: `Connected as ${accepted.session.email}`,
+      })
+      void syncRef.current(accepted.session.accessToken)
+      void pumpRef.current()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Google sign-in failed.'
+      dispatch({
+        auth: previous,
+        toast: message === 'Sign-in window closed.' ? null : message,
+      })
+    }
+  }
+
+  function signOut(): void {
+    clearSession()
+    driveRef.current = null
+    dispatch({ auth: { status: 'signed_out' }, toast: 'Signed out of Google Drive. Queued photos stay on this phone.' })
+  }
+
+  function closeOverlay(): void {
+    const current = stateRef.current
+    const reviewing = current.overlay === 'capture' || current.overlay === 'dump'
+    if (reviewing) {
+      revokePreviews(current.previewUrls)
+      dispatch({
+        overlay: null,
+        reviewIds: [],
+        previewUrls: {},
+        activeBatchId: null,
+        intent: null,
+        assignIds: [],
+        toast: current.reviewIds.length > 0 ? 'Photos stay in Uploads until you send or discard them.' : current.toast,
+      })
+      return
+    }
+    if (current.overlay === 'edit' && current.editReturn === 'jobsites') {
+      dispatch({ overlay: 'jobsites', editJobsiteId: null, intent: current.intent })
+      return
+    }
+    dispatch({ overlay: null, intent: null, assignIds: [], editJobsiteId: null })
+  }
+
+  const activeJobsite = state.jobsites.find((jobsite) => jobsite.id === state.activeJobsiteId) ?? null
+  const editJobsite = state.jobsites.find((jobsite) => jobsite.id === state.editJobsiteId) ?? null
+  const connection = connectionBanner(state.auth.status)
+
+  const api = useMemo<AppApi>(
+    () => ({
+      tab: state.tab,
+      setTab: (tab) => dispatch({ tab }),
+      jobsites: state.jobsites,
+      activeJobsite,
+      selectionSource: state.selectionSource,
+      nearby: state.nearby,
+      useNearby: () => {
+        if (state.nearby) selectJobsite(state.nearby.id)
+      },
+      tag: state.tag,
+      toggleTag: (tag) => dispatch((current) => ({ tag: current.tag === tag ? null : resolveTag(tag) })),
+      geo: state.geo,
+      auth: state.auth,
+      connection,
+      online: state.online,
+      uploads: state.uploads,
+      reviewIds: state.reviewIds,
+      previewUrls: state.previewUrls,
+      overlay: state.overlay,
+      assignIds: state.assignIds,
+      editJobsite,
+      reading: state.reading,
+      syncing: state.syncing,
+      driveWarning: state.driveWarning,
+      driveInfo: state.driveInfo,
+      toast: state.toast,
+      installHint: state.installHint,
+      dismissInstall: () => {
+        localStorage.setItem(INSTALL_KEY, '1')
+        dispatch({ installHint: false })
+      },
+      openJobsites: (intent) => dispatch({ overlay: 'jobsites', intent, assignIds: [] }),
+      openAddJobsite: () => dispatch({ overlay: 'edit', editJobsiteId: null, editReturn: state.overlay === 'jobsites' ? 'jobsites' : null }),
+      openEditJobsite: (id) => dispatch({ overlay: 'edit', editJobsiteId: id, editReturn: null }),
+      closeOverlay,
+      selectJobsite,
+      saveJobsite,
+      removeJobsite,
+      beginAssign: (ids) => dispatch({ overlay: 'jobsites', assignIds: ids, intent: null }),
+      takePhotos: () => {
+        if (!stateRef.current.activeJobsiteId) {
+          dispatch({ overlay: 'jobsites', intent: 'take' })
+          return
+        }
+        openTakePicker()
+      },
+      dumpPhotos: () => openDumpPicker(),
+      onTakeFiles,
+      onDumpFiles,
+      updatePhotos,
+      sendDrafts,
+      discardDrafts,
+      openDraftReview,
+      retry,
+      retryFailed,
+      clearFinished,
+      openVoice: () => {
+        if (!stateRef.current.activeJobsiteId) {
+          dispatch({ overlay: 'jobsites', intent: 'voice' })
+          return
+        }
+        dispatch({ overlay: 'voice', intent: null })
+      },
+      saveNote,
+      signIn,
+      signOut,
+      syncDrive: () => syncRef.current(),
+    }),
+    [state, activeJobsite, editJobsite, connection],
+  )
+
+  return <AppContext.Provider value={api}>{children}</AppContext.Provider>
+}

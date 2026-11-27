@@ -1,0 +1,73 @@
+/**
+ * White-label config for one CUB³D contractor deployment.
+ *
+ * Change this file to rebrand a new client: names, colors, Drive folder
+ * names, speech language, and how far a GPS ping can sit from a jobsite pin.
+ * Authorized Google accounts are NOT stored here. Set VITE_ALLOWED_EMAILS
+ * at deploy time so addresses never have to be committed.
+ *
+ * The pre-paint background in index.html is filled from these colors by Vite.
+ * Home-screen icons are generated from the same hex values by
+ * `python3 scripts/generate-assets.py`.
+ */
+
+export const TAGS = ['Before', 'Progress', 'After', 'Uncategorized'] as const
+export type Tag = (typeof TAGS)[number]
+
+export const PICKER_TAGS = ['Before', 'Progress', 'After'] as const
+export type PickerTag = (typeof PICKER_TAGS)[number]
+
+export const brand = {
+  companyName: 'Newland General Construction',
+  appName: 'Newland Cam',
+  appNameShort: 'NEWLAND CAM',
+  subtitle: 'GENERAL CONSTRUCTION',
+  description:
+    'Private jobsite camera for Newland General Construction. Photos upload into the company Google Drive.',
+  storageKey: 'newland-cam',
+  driveRootFolder: 'Newland General Construction',
+  jobsFolderName: 'Jobs',
+  notesFolderName: 'Jobsite Notes',
+  tags: TAGS,
+  pickerTags: PICKER_TAGS,
+  defaultTag: 'Uncategorized' as Tag,
+  /** Jobsite pins within this distance are treated as the same project. */
+  matchRadiusMeters: 350,
+  speechLang: 'en-US',
+  colors: {
+    background: '#0c1014',
+    backgroundDeep: '#07090b',
+    card: '#1a222b',
+    cardRaised: '#212b36',
+    line: '#31404c',
+    text: '#f3f0e8',
+    muted: '#93a0aa',
+    sage: '#a3b18a',
+    gold: '#c9a46a',
+    goldInk: '#1c160e',
+    danger: '#e08b73',
+    ok: '#8fbf88',
+    warning: '#e0c27a',
+  },
+  /**
+   * Narrowest scope that can both list Newland's existing folders and upload
+   * into them. `drive.file` only sees files this app created or the user
+   * picked one-by-one, so it cannot match an existing Jobs tree and would
+   * create duplicate folders. See SETUP.md.
+   */
+  oauthScopes: [
+    'https://www.googleapis.com/auth/drive',
+    'https://www.googleapis.com/auth/userinfo.email',
+  ] as const,
+} as const
+
+export type Brand = typeof brand
+
+export function isTag(value: string): value is Tag {
+  return (brand.tags as readonly string[]).includes(value)
+}
+
+export function resolveTag(selected: string | null | undefined): Tag {
+  if (selected && isTag(selected)) return selected
+  return brand.defaultTag
+}

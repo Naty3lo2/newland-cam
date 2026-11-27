@@ -1,0 +1,217 @@
+# Set up Newland Cam
+
+This is the path from an empty Google Cloud project to Ryan’s iPhone sending real jobsite photos into Newland’s Drive. Do the steps in order. The app will not pretend a photo was uploaded before this is done.
+
+You need:
+
+- A Google account you control (Nataly’s is the right one for setup)
+- The Google accounts Ryan and Nataly will sign in with
+- A place to host a static website (Cloudflare Pages or Netlify are enough)
+- Ryan’s iPhone, and yours, for the last check
+
+There is no client secret. Do not download one, and do not put one in `.env` or in the code.
+
+## 1. Create the Google Cloud project
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/).
+2. Create a project. Name it **Newland Cam**.
+3. Make sure that project is selected in the top bar.
+
+## 2. Turn on the Drive API
+
+1. Go to **APIs & Services → Library**.
+2. Search for **Google Drive API**.
+3. Open it and click **Enable**.
+
+## 3. Configure the OAuth consent screen
+
+This screen is the real lock on who can sign in. The email list inside the app is a second check. Google’s test-user list is the one a stranger cannot bypass by editing the JavaScript.
+
+**If Newland uses Google Workspace**
+
+1. **APIs & Services → OAuth consent screen**.
+2. User type: **Internal**.
+3. App name: **Newland Cam**.
+4. Support email: yours.
+5. Save.
+
+Internal apps only work for people in that Workspace. They do not show the “unverified app” warning, and access does not expire every 7 days.
+
+**If Ryan or Nataly uses a regular Gmail address**
+
+1. User type: **External**.
+2. App name: **Newland Cam**. Support email: yours.
+3. Leave the app in **Testing**. Do not click Publish.
+4. Add Ryan and Nataly as **Test users**, using the exact Gmail addresses they will use in the app.
+5. While the app stays in Testing, only those test users can complete sign-in. Google will show a warning that the app is unverified. That is expected. The steps are below.
+6. Testing grants expire after 7 days. Ryan will need to tap **Reconnect Google Drive** about once a week until you move to Workspace Internal or complete Google’s restricted-scope verification. Verification for the full Drive scope is a heavy review. For a private contractor tool, Testing or Workspace Internal is the practical choice.
+
+## 4. Create the OAuth Web client ID
+
+1. **APIs & Services → Credentials → Create credentials → OAuth client ID**.
+2. Application type: **Web application**.
+3. Name: **Newland Cam Web**.
+4. **Authorized JavaScript origins** — one per line, no path:
+   - `http://127.0.0.1:4731` for local testing
+   - `http://localhost:4731` if you also open it that way
+   - `https://your-real-domain.example` for the deployed site
+5. **Authorized redirect URIs** — the full address the browser returns to, including the trailing slash if the site uses one:
+   - `http://127.0.0.1:4731/`
+   - `http://localhost:4731/`
+   - `https://your-real-domain.example/`
+6. Create the client.
+7. Copy the **Client ID**. It looks like `something.apps.googleusercontent.com`.
+8. Ignore the client secret. This app never uses it. A secret in the frontend would be visible to anyone who can load the site.
+
+The desktop browser uses Google Identity Services (a popup). The iPhone Home Screen app uses a full-page redirect, because iOS standalone mode blocks that popup. Both paths use the same client ID. That is why both the JavaScript origin and the redirect URI have to be listed.
+
+## 5. Which Drive permission, and why
+
+Newland Cam asks for two scopes:
+
+- `https://www.googleapis.com/auth/drive`
+- `https://www.googleapis.com/auth/userinfo.email`
+
+`drive.file` is narrower, and it is the wrong scope for this job. It can only see files the app itself created, or files someone picked one at a time. It cannot look through an existing `Newland General Construction / Jobs / …` tree that Nataly or Ryan already made, so it would create a second copy of those folders.
+
+`drive` is the narrowest scope that can both:
+
+- list and match the folders that are already in Drive (case and dash differences do not create a duplicate)
+- upload the original photo bytes into the matching `Before`, `Progress`, `After`, `Uncategorized`, or `Jobsite Notes` folder
+
+The app never changes sharing. It does not call the permissions API, and it does not create “anyone with the link” access. A new file stays as private as the folder it lands in. If that folder is already shared with the office, the new photo inherits that sharing. That is Drive’s normal behavior, not a public link.
+
+The email scope is only used to read the signed-in address and compare it to the allowlist.
+
+## 6. Set the environment variables
+
+Copy `.env.example` to `.env.local` for local use:
+
+```bash
+cp .env.example .env.local
+```
+
+Fill in:
+
+```bash
+VITE_GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+VITE_ALLOWED_EMAILS=ryan@example.com,nataly@example.com
+```
+
+Use the real addresses. Separate them with commas. The check is case-insensitive.
+
+`VITE_DRIVE_ROOT_NAME` is optional. Leave it blank to use **Newland General Construction** from `src/config/brand.ts`.
+
+These `VITE_` values are copied into the website at **build** time. Changing them on a server after the site is built does nothing until you build again. They are not secret server passwords. The client ID is meant to be public. The allowlist is a courtesy check; keep the OAuth app in Testing (or Internal) so Google enforces the same people.
+
+If the client ID is missing, the app shows **Google Drive is not connected yet** and keeps photos on the phone. It will not mark them as sent.
+
+If the client ID is set but `VITE_ALLOWED_EMAILS` is empty, nobody can connect. An empty list allows no one.
+
+## 7. Try it on your computer
+
+```bash
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:4731`.
+
+1. The gold **Connect Google Drive** button appears once the client ID and at least one email are set.
+2. Sign in as a test user.
+3. If Google says the app isn’t verified: click **Advanced**, then **Go to Newland Cam (unsafe)**. That wording is Google’s, and it is normal in Testing.
+4. If the consent screen lists Drive and email separately, leave **Drive** checked. Unchecking it blocks folder matching and uploads.
+5. If the account is not on the allowlist, the app signs back out and does not upload anything.
+
+Add a jobsite, pin it with **Pin where I’m standing**, take or dump a photo, and send it. In Drive you should see:
+
+```text
+Newland General Construction
+  Jobs
+    Your project name
+      Before | Progress | After | Uncategorized
+      Jobsite Notes
+```
+
+The first upload creates any of those folders that are missing. It will not create a second folder when one already matches, including differences like `before` vs `Before`.
+
+Confirm the file is not shared as “Anyone with the link”. The filename starts with the camera clock, then a short content hash, for example `20240615-083045_ab12cd34.jpg`. The description on the Drive file repeats the capture time, jobsite, tag, GPS source, and full SHA-256.
+
+Dumping the same photo again to the same jobsite should land as **Already in this jobsite**, not a second file.
+
+## 8. Deploy
+
+Build command: `npm run build`  
+Output directory: `dist`
+
+Set the same `VITE_GOOGLE_CLIENT_ID` and `VITE_ALLOWED_EMAILS` in the host’s environment **before** the build. Cloudflare Pages and Netlify both do this under their environment-variable settings.
+
+Add the live `https://…` origin and redirect URI to the OAuth client from step 4, then deploy again if you had to add them after the first build. The values are baked in, but the redirect URI is checked by Google at sign-in, so the Cloud client must list the live address even if the build already has the client ID.
+
+Serve the site over HTTPS. The phone will not offer install, camera, or location on a plain `http://` address other than localhost.
+
+## 9. Add it to the iPhone Home Screen
+
+Do this in **Safari**, not Chrome, and do it on Ryan’s phone and on yours.
+
+1. Open the live site.
+2. Tap the **Share** button.
+3. Tap **Add to Home Screen**.
+4. Name it **Newland Cam**.
+5. Tap Add.
+6. Open the icon. It should be full screen, dark, with the camera, the gold **Take Photos** button, and **Dump Photos**.
+
+Sign in from that Home Screen icon, not only from the Safari tab. iOS keeps the Home Screen app’s storage separate from Safari, and the sign-in popup is blocked there, so the app redirects to Google and comes back. The redirect URI must match the live site exactly.
+
+## 10. A real photo test with Ryan
+
+1. On the iPhone: **Settings → Privacy & Security → Location Services → Camera → While Using the App**. If this is off, dumped photos will not contain a location and Ryan will have to pick the jobsite himself.
+2. Also allow Location for Safari / the Home Screen app when it asks. That pin is only for photos he takes **right then**, and for suggesting a jobsite he has already pinned.
+3. Pin the project while standing on the site (**Jobs → Edit → Pin where I’m standing**).
+4. Take two photos with **Take Photos**. Tag one **Before**.
+5. Put the phone in airplane mode and take one more. It should stay in **Uploads** as waiting, not as sent.
+6. Turn the network back on. Reconnect if Google asks. The waiting photo should send.
+7. From the camera roll, **Dump Photos** and select older pictures from more than one site if you have them. Each photo should suggest a jobsite from **its own** location. A photo with no location must say that where Ryan is standing was not used.
+8. Add a voice note, or type one if the mic button is missing. It should show up as a text file in that jobsite’s **Jobsite Notes** folder.
+9. Open the file in Drive and confirm it is still private.
+
+## iPhone, EXIF, and Drive notes worth knowing
+
+- **Original bytes.** The app uploads the file the phone handed it. It does not recompress the photo through a canvas.
+- **Older photos.** Dump reads EXIF GPS and the camera clock with `exifr`. It does not assume the phone’s current location is where that photo was taken. If the photo has no GPS, Ryan picks the jobsite. The jobsite he already selected on the camera screen is offered as a starting point, and the screen says so.
+- **iOS sometimes strips location** when a photo is edited or sent through another app. The camera roll file from the system picker usually still has it when Camera location is on.
+- **HEIC.** The original HEIC file is what gets uploaded. A desktop browser may not show a preview. The file is still the original.
+- **Capture time.** The filename and the Drive description use the camera clock. Drive’s own “created” time is when the upload finished. When the photo includes a timezone offset, the app also tries to set Drive’s modified time to the capture time. If Drive rejects that field, the upload is retried without it. The filename still has the clock time.
+- **Duplicates.** The same bytes are not uploaded twice to the same jobsite. The check is a SHA-256 stored on the phone and in the file’s private Drive app properties, so a new phone signed into the same Drive still skips a photo that is already there. The same photo can be sent to two different jobsites on purpose.
+- **Offline.** The queue is in IndexedDB. Closing the app or losing signal does not drop a photo that was already queued. Failed items stay in **Uploads** with a retry button. Drafts that were never sent stay there too.
+- **Sign-in length.** The Google access token lasts about an hour. There is no refresh token, because a refresh token would require a client secret. When it expires, Ryan taps reconnect. Queued photos stay on the phone. In Testing mode, expect the weekly reconnect described above.
+- **Shared drives.** Listing and upload include shared-drive support. The signed-in account still needs permission to see the company folder and add files to it.
+- **Two company folders.** If Drive has two folders with the same company name, the app uses the one that already contains `Jobs` and says so on the Jobs tab. It does not create a third.
+- **Secure context.** Hashing and the camera need HTTPS or localhost. A random `http://192.168…` address will not do.
+
+## Rebrand for another CUB³D client
+
+Edit `src/config/brand.ts` only for the name, colors, Drive root folder, tag names, and GPS match distance. Put that client’s emails in `VITE_ALLOWED_EMAILS` for their deploy. Do not commit their addresses.
+
+Regenerate the home-screen icons after a color change:
+
+```bash
+python3 scripts/generate-assets.py
+```
+
+Give that client their own Google Cloud project, their own client ID, and their own website. They keep their Drive. You keep the code.
+
+## If something fails
+
+| What you see | What to do |
+| --- | --- |
+| Google Drive is not connected yet | The build has no `VITE_GOOGLE_CLIENT_ID`. Set it and build again. |
+| No Google accounts are allowed yet | `VITE_ALLOWED_EMAILS` was empty at build time. |
+| This Google account is not on the list | The address is not in `VITE_ALLOWED_EMAILS`, or it is a different Google account than you think. |
+| Access blocked / app not verified | The consent screen is in Testing and this person is not a test user, or they did not click Advanced → Go to Newland Cam. |
+| `redirect_uri_mismatch` | The live address, including `https` and the trailing slash, is not in Authorized redirect URIs. |
+| `origin_mismatch` | The site’s origin is not in Authorized JavaScript origins. |
+| Google blocked Drive access | Drive API is not enabled, Drive was unchecked on the consent screen, or the account cannot write to that folder. |
+| Popup closes immediately on the Home Screen | Use the icon again. The app should redirect instead of popping up. Confirm the redirect URI. |
+| Dumped photos all say they have no location | iPhone Camera location is off, or the photos were exported without EXIF. Pick the jobsite. Do not expect the phone’s current pin to fill that in. |
+| A second Jobs folder appeared | Two existing folders did not match after normalizing case and dashes. Rename one in Drive, then use **Sync from Drive** on the Jobs tab. |

@@ -1,0 +1,46 @@
+export function formatLocalStamp(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+}
+
+export function formatExifLocal(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}:${pad(date.getMonth() + 1)}:${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+export function stampFromExifLocal(raw: string | null | undefined, fallback: Date): string {
+  if (raw) {
+    const match = raw.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/)
+    if (match) return `${match[1]}${match[2]}${match[3]}-${match[4]}${match[5]}${match[6]}`
+  }
+  return formatLocalStamp(fallback)
+}
+
+export function exifLocalToIso(raw: string | null | undefined, offset: string | null | undefined): string | null {
+  if (!raw || !offset || !/^[+-]\d{2}:\d{2}$/.test(offset)) return null
+  const match = raw.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/)
+  if (!match) return null
+  return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}${offset}`
+}
+
+export function extensionFor(name: string, mime: string): string {
+  const match = name.toLowerCase().match(/\.([a-z0-9]{1,5})$/)
+  const ext = match?.[1]
+  if (ext === 'jpeg' || ext === 'jpg') return 'jpg'
+  if (ext === 'tiff') return 'tif'
+  if (ext && ['png', 'webp', 'heic', 'heif', 'gif', 'tif'].includes(ext)) return ext
+  if (mime === 'image/png') return 'png'
+  if (mime === 'image/webp') return 'webp'
+  if (mime === 'image/heic' || mime === 'image/heif') return 'heic'
+  if (mime === 'image/gif') return 'gif'
+  if (mime === 'text/plain') return 'txt'
+  return 'jpg'
+}
+
+export function buildPhotoFilename(stamp: string, hash: string, name: string, mime: string): string {
+  return `${stamp}_${hash.slice(0, 8)}.${extensionFor(name, mime)}`
+}
+
+export function buildNoteFilename(stamp: string): string {
+  return `${stamp}_note.txt`
+}

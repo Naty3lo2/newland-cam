@@ -1,0 +1,116 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import { brand } from '../config/brand'
+import type { Jobsite, UploadMeta, UploadStatus } from '../types'
+import { dedupKey } from './hash'
+
+interface NewlandDB extends DBSchema {
+  jobsites: {
+    key: string
+    value: Jobsite
+  }
+  uploads: {
+    key: string
+    value: UploadMeta
+    indexes: {
+      'by-status': UploadStatus
+      'by-hash': string
+    }
+  }
+  blobs: {
+    key: string
+    value: Blob
+  }
+  hashes: {
+    key: string
+    value: { driveFileId: string | null; createdAt: number }
+  }
+  settings: {
+    key: string
+    value: string
+  }
+}
+
+const DB_NAME = brand.storageKey
+const DB_VERSION = 1
+
+let databasePromise: Promise<IDBPDatabase<NewlandDB>> | null = null
+
+export function database(): Promise<IDBPDatabase<NewlandDB>> {
+  if (!databasePromise) {
+    databasePromise = openDB<NewlandDB>(DB_NAME, DB_VERSION, {
+      upgrade(db) {
+        db.createObjectStore('jobsites', { keyPath: 'id' })
+        const uploads = db.createObjectStore('uploads', { keyPath: 'id' })
+        uploads.createIndex('by-status', 'status')
+        uploads.createIndex('by-hash', 'contentHash')
+        db.createObjectStore('blobs')
+        db.createObjectStore('hashes')
+        db.createObjectStore('settings')
+      },
+    })
+  }
+  return databasePromise
+}
+
+export async function listJobsites(): Promise<Jobsite[]> {
+  const rows = await (await database()).getAll('jobsites')
+  return rows.sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+}
+
+export async function putJobsite(jobsite: Jobsite): Promise<void> {
+  await (await database()).put('jobsites', jobsite)
+}
+
+export async function deleteJobsite(id: string): Promise<void> {
+  await (await database()).delete('jobsites', id)
+}
+
+export async function listUploads(): Promise<UploadMeta[]> {
+  const rows = await (await database()).getAll('uploads')
+  return rows.sort((a, b) => b.createdAt - a.createdAt)
+}
+
+export async function putUpload(upload: UploadMeta): Promise<void> {
+  await (await database()).put('uploads', upload)
+}
+
+export async function deleteUpload(id: string): Promise<void> {
+  const db = await database()
+  await db.delete('uploads', id)
+  await db.delete('blobs', id)
+}
+
+export async function putBlob(id: string, blob: Blob): Promise<void> {
+  await (await database()).put('blobs', blob, id)
+}
+
+export async function getBlob(id: string): Promise<Blob | undefined> {
+  return (await database()).get('blobs', id)
+}
+
+export async function deleteBlob(id: string): Promise<void> {
+  await (await database()).delete('blobs', id)
+}
+
+export async function uploadsByHash(hash: string): Promise<UploadMeta[]> {
+  return (await database()).getAllFromIndex('uploads', 'by-hash', hash)
+}
+
+export async function rememberHash(jobsiteId: string, hash: string, driveFileId: string | null): Promise<void> {
+  await (await database()).put('hashes', { driveFileId, createdAt: Date.now() }, dedupKey(jobsiteId, hash))
+}
+
+export async function knownHash(
+  jobsiteId: string,
+  hash: string,
+): Promise<{ driveFileId: string | null; createdAt: number } | undefined> {
+  return (await database()).get('hashes', dedupKey(jobsiteId, hash))
+}
+
+export async function getSetting(key: string): Promise<string | undefined> {
+  return (await database()).get('settings', key)
+}
+
+export async function setSetting(key: string, value: string): Promise<void> {
+  await (await database()).put('settings', value, key)
+}

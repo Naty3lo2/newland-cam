@@ -1,0 +1,32 @@
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import App from './App'
+import { brand } from './config/brand'
+import { captureRedirectResult } from './lib/auth'
+import './index.css'
+
+const { colors } = brand
+const root = document.documentElement
+root.style.setProperty('--nc-bg', colors.background)
+root.style.setProperty('--nc-deep', colors.backgroundDeep)
+root.style.setProperty('--nc-card', colors.card)
+root.style.setProperty('--nc-card-2', colors.cardRaised)
+root.style.setProperty('--nc-line', colors.line)
+root.style.setProperty('--nc-text', colors.text)
+root.style.setProperty('--nc-muted', colors.muted)
+root.style.setProperty('--nc-sage', colors.sage)
+root.style.setProperty('--nc-gold', colors.gold)
+root.style.setProperty('--nc-gold-ink', colors.goldInk)
+root.style.setProperty('--nc-danger', colors.danger)
+root.style.setProperty('--nc-ok', colors.ok)
+root.style.setProperty('--nc-warn', colors.warning)
+document.body.style.background = colors.backgroundDeep
+document.body.style.color = colors.text
+
+captureRedirectResult()
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+)
