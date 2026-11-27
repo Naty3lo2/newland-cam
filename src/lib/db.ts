@@ -2,6 +2,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { brand } from '../config/brand'
 import type { Jobsite, UploadMeta, UploadStatus } from '../types'
 import { dedupKey } from './hash'
+import { parseVoiceChunkKey, type VoiceChunk, type VoiceDraftRecord } from './voiceSession'
 
 interface NewlandDB extends DBSchema {
   jobsites: {
@@ -28,10 +29,19 @@ interface NewlandDB extends DBSchema {
     key: string
     value: string
   }
+  voiceDrafts: {
+    key: string
+    value: VoiceDraftRecord
+  }
+  voiceChunks: {
+    key: string
+    value: Blob
+  }
 }
 
 const DB_NAME = brand.storageKey
-const DB_VERSION = 1
+const DB_VERSION = 2
+const VOICE_DRAFT_KEY = 'active'
 
 let databasePromise: Promise<IDBPDatabase<NewlandDB>> | null = null
 
@@ -39,13 +49,17 @@ export function database(): Promise<IDBPDatabase<NewlandDB>> {
   if (!databasePromise) {
     databasePromise = openDB<NewlandDB>(DB_NAME, DB_VERSION, {
       upgrade(db) {
-        db.createObjectStore('jobsites', { keyPath: 'id' })
-        const uploads = db.createObjectStore('uploads', { keyPath: 'id' })
-        uploads.createIndex('by-status', 'status')
-        uploads.createIndex('by-hash', 'contentHash')
-        db.createObjectStore('blobs')
-        db.createObjectStore('hashes')
-        db.createObjectStore('settings')
+        if (!db.objectStoreNames.contains('jobsites')) db.createObjectStore('jobsites', { keyPath: 'id' })
+        if (!db.objectStoreNames.contains('uploads')) {
+          const uploads = db.createObjectStore('uploads', { keyPath: 'id' })
+          uploads.createIndex('by-status', 'status')
+          uploads.createIndex('by-hash', 'contentHash')
+        }
+        if (!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs')
+        if (!db.objectStoreNames.contains('hashes')) db.createObjectStore('hashes')
+        if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings')
+        if (!db.objectStoreNames.contains('voiceDrafts')) db.createObjectStore('voiceDrafts')
+        if (!db.objectStoreNames.contains('voiceChunks')) db.createObjectStore('voiceChunks')
       },
     })
   }
@@ -113,4 +127,44 @@ export async function getSetting(key: string): Promise<string | undefined> {
 
 export async function setSetting(key: string, value: string): Promise<void> {
   await (await database()).put('settings', value, key)
+}
+
+export async function loadVoiceDraft(): Promise<VoiceDraftRecord | undefined> {
+  return (await database()).get('voiceDrafts', VOICE_DRAFT_KEY)
+}
+
+export async function saveVoiceDraft(draft: VoiceDraftRecord): Promise<void> {
+  await (await database()).put('voiceDrafts', draft, VOICE_DRAFT_KEY)
+}
+
+export async function clearVoiceDraft(): Promise<void> {
+  await (await database()).delete('voiceDrafts', VOICE_DRAFT_KEY)
+}
+
+export async function putVoiceChunk(key: string, blob: Blob): Promise<void> {
+  await (await database()).put('voiceChunks', blob, key)
+}
+
+export async function listVoiceChunks(draftId: string): Promise<VoiceChunk[]> {
+  const db = await database()
+  const keys = await db.getAllKeys('voiceChunks')
+  const chunks: VoiceChunk[] = []
+  for (const key of keys) {
+    const parsed = parseVoiceChunkKey(String(key))
+    if (!parsed || parsed.draftId !== draftId) continue
+    const blob = await db.get('voiceChunks', String(key))
+    if (blob) chunks.push({ segment: parsed.segment, index: parsed.index, blob })
+  }
+  return chunks
+}
+
+export async function clearVoiceChunks(draftId: string): Promise<void> {
+  const db = await database()
+  const keys = await db.getAllKeys('voiceChunks')
+  const prefix = `${draftId}:`
+  const tx = db.transaction('voiceChunks', 'readwrite')
+  await Promise.all(
+    keys.filter((key) => String(key).startsWith(prefix)).map((key) => tx.store.delete(String(key))),
+  )
+  await tx.done
 }

@@ -44,3 +44,17 @@ export function buildPhotoFilename(stamp: string, hash: string, name: string, mi
 export function buildNoteFilename(stamp: string): string {
   return `${stamp}_note.txt`
 }
+
+export function audioExtension(mime: string): string {
+  const lower = mime.toLowerCase()
+  if (lower.includes('webm')) return 'webm'
+  if (lower.includes('ogg')) return 'ogg'
+  if (lower.includes('wav')) return 'wav'
+  if (lower.includes('mpeg') || lower.includes('mp3')) return 'mp3'
+  return 'm4a'
+}
+
+export function buildNoteAudioFilename(stamp: string, mime: string, part = 1): string {
+  const ext = audioExtension(mime)
+  return part <= 1 ? `${stamp}_note.${ext}` : `${stamp}_note-${part}.${ext}`
+}

@@ -1,7 +1,14 @@
 import { brand, resolveTag } from '../config/brand'
 import type { GpsSource, IngestMode, Jobsite, UploadMeta } from '../types'
 import { readPhotoClock } from './exif'
-import { buildNoteFilename, buildPhotoFilename, formatExifLocal, stampFromExifLocal } from './filename'
+import {
+  buildNoteAudioFilename,
+  buildNoteFilename,
+  buildPhotoFilename,
+  formatExifLocal,
+  formatLocalStamp,
+  stampFromExifLocal,
+} from './filename'
 import { sha256Hex } from './hash'
 import { noteFileText } from './driveMeta'
 import { suggestJobsiteForPhoto } from './suggest'
@@ -120,49 +127,94 @@ async function skipReason(meta: UploadMeta): Promise<BuiltUpload['skipped']> {
 export async function buildNoteUpload(input: {
   text: string
   jobsite: Jobsite
+  now?: Date
+  audioFilenames?: readonly string[]
+  batchId?: string
 }): Promise<BuiltUpload> {
-  const now = new Date()
+  const now = input.now ?? new Date()
   const capturedAtLocal = formatExifLocal(now)
   const body = noteFileText({
     jobsiteName: input.jobsite.name,
     capturedAtLocal,
     text: input.text,
+    audioFilenames: input.audioFilenames,
   })
   const blob = new Blob([body], { type: 'text/plain' })
   const hash = await sha256Hex(blob)
-  const meta: UploadMeta = {
+  const meta: UploadMeta = noteMeta({
+    jobsite: input.jobsite,
+    now,
+    filename: buildNoteFilename(formatLocalStamp(now)),
+    mimeType: 'text/plain',
+    hash,
+    byteSize: blob.size,
+    hint: 'Jobsite note',
+    batchId: input.batchId,
+  })
+  return { meta, blob, skipped: null }
+}
+
+export async function buildNoteAudioUpload(input: {
+  blob: Blob
+  jobsite: Jobsite
+  now: Date
+  part: number
+  mimeType: string
+  batchId?: string
+}): Promise<BuiltUpload> {
+  const mimeType = (input.blob.type || input.mimeType || 'audio/mp4').split(';')[0]?.trim() || 'audio/mp4'
+  const filename = buildNoteAudioFilename(formatLocalStamp(input.now), mimeType, input.part)
+  const hash = await sha256Hex(input.blob)
+  const meta: UploadMeta = noteMeta({
+    jobsite: input.jobsite,
+    now: input.now,
+    filename,
+    mimeType,
+    hash,
+    byteSize: input.blob.size,
+    hint: input.part <= 1 ? 'Voice recording' : `Voice recording ${input.part}`,
+    batchId: input.batchId,
+  })
+  return { meta, blob: input.blob, skipped: null }
+}
+
+function noteMeta(input: {
+  jobsite: Jobsite
+  now: Date
+  filename: string
+  mimeType: string
+  hash: string
+  byteSize: number
+  hint: string
+  batchId?: string
+}): UploadMeta {
+  return {
     id: createId(),
     kind: 'note',
     ingestMode: 'note' satisfies IngestMode,
     status: 'queued',
-    filename: buildNoteFilename(stampFromLocal(now)),
-    mimeType: 'text/plain',
-    contentHash: hash,
-    capturedAtLocal,
-    capturedAtIso: now.toISOString(),
+    filename: input.filename,
+    mimeType: input.mimeType,
+    contentHash: input.hash,
+    capturedAtLocal: formatExifLocal(input.now),
+    capturedAtIso: input.now.toISOString(),
     latitude: null,
     longitude: null,
     gpsSource: 'none',
     suggestionSource: 'selected',
     distanceMeters: null,
-    hint: 'Jobsite note',
+    hint: input.hint,
     jobsiteId: input.jobsite.id,
     jobsiteName: input.jobsite.name,
     tag: brand.defaultTag,
-    byteSize: blob.size,
+    byteSize: input.byteSize,
     progress: 0,
     error: null,
     driveFileId: null,
     attempts: 0,
     retryAfter: null,
     createdAt: Date.now(),
-    batchId: createId(),
+    batchId: input.batchId ?? createId(),
     keepBlob: true,
   }
-  return { meta, blob, skipped: null }
-}
-
-function stampFromLocal(date: Date): string {
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
 }

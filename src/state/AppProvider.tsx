@@ -13,7 +13,8 @@ import {
 } from '../lib/db'
 import { DriveClient } from '../lib/drive'
 import { nearestJobsite } from '../lib/geo'
-import { buildNoteUpload, buildPhotoUpload } from '../lib/ingest'
+import { buildNoteAudioUpload, buildNoteUpload, buildPhotoUpload } from '../lib/ingest'
+import { buildNoteAudioFilename, formatLocalStamp } from '../lib/filename'
 import { mergeDriveJobsites } from '../lib/mergeJobsites'
 import { cleanFolderName, normalizeName } from '../lib/normalize'
 import { classifyUploadError, DriveAuthError } from '../lib/queuePolicy'
@@ -40,6 +41,7 @@ import {
   type GeoState,
   type Intent,
   type NearbySite,
+  type NoteAttachment,
   type Overlay,
   type TabId,
 } from './useApp'
@@ -742,29 +744,59 @@ export function AppProvider({ children }: { children: ReactNode }) {
     dispatch((snapshot) => ({ uploads: snapshot.uploads.filter((item) => !ids.has(item.id)) }))
   }
 
-  async function saveNote(text: string): Promise<void> {
+  async function saveNote(text: string, attachments: readonly NoteAttachment[] = []): Promise<boolean> {
+    const files = attachments.filter((item) => item.blob.size > 0)
     const trimmed = text.trim()
-    if (!trimmed) {
+    if (!trimmed && files.length === 0) {
       dispatch({ toast: 'Write or dictate a note first.' })
-      return
+      return false
     }
     const jobsite = stateRef.current.jobsites.find((item) => item.id === stateRef.current.activeJobsiteId)
     if (!jobsite) {
       dispatch({ toast: 'Choose a jobsite for this note.', overlay: 'jobsites', intent: 'voice' })
-      return
+      return false
     }
-    const built = await buildNoteUpload({ text: trimmed, jobsite })
-    await putUpload(built.meta)
-    await putBlob(built.meta.id, built.blob)
+    const now = new Date()
+    const stamp = formatLocalStamp(now)
+    const batchId = crypto.randomUUID()
+    const audioFilenames = files.map((file, index) =>
+      buildNoteAudioFilename(stamp, file.mimeType || file.blob.type, index + 1),
+    )
+    const textBuilt = await buildNoteUpload({
+      text: trimmed || 'No transcript. The audio recording is attached.',
+      jobsite,
+      now,
+      audioFilenames,
+      batchId,
+    })
+    const audioBuilt = await Promise.all(
+      files.map((file, index) =>
+        buildNoteAudioUpload({
+          blob: file.blob,
+          mimeType: file.mimeType || file.blob.type,
+          jobsite,
+          now,
+          part: index + 1,
+          batchId,
+        }),
+      ),
+    )
+    const built = [textBuilt, ...audioBuilt]
+    await Promise.all(built.map(async (item) => {
+      await putUpload(item.meta)
+      await putBlob(item.meta.id, item.blob)
+    }))
     const connected = stateRef.current.auth.status === 'signed_in'
+    const audioNote = files.length > 0 ? ' Transcript and audio queued.' : ''
     dispatch((snapshot) => ({
-      uploads: [built.meta, ...snapshot.uploads],
+      uploads: [...built.map((item) => item.meta), ...snapshot.uploads],
       overlay: null,
       toast: connected
-        ? `Note queued for ${jobsite.name}.`
+        ? `Note queued for ${jobsite.name}.${audioNote}`
         : `Note saved on this phone for ${jobsite.name}. It is not in Drive yet.`,
     }))
     void pumpRef.current()
+    return true
   }
 
   async function signIn(prompt: 'select_account' | 'consent' = 'select_account'): Promise<void> {

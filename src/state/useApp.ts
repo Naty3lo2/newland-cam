@@ -18,6 +18,8 @@ export type AuthState =
 
 export type NearbySite = { id: string; name: string; distanceMeters: number }
 
+export type NoteAttachment = { blob: Blob; mimeType: string }
+
 export type AppApi = {
   tab: TabId
   setTab: (tab: TabId) => void
@@ -65,7 +67,7 @@ export type AppApi = {
   retryFailed: () => Promise<void>
   clearFinished: () => Promise<void>
   openVoice: () => void
-  saveNote: (text: string) => Promise<void>
+  saveNote: (text: string, attachments?: readonly NoteAttachment[]) => Promise<boolean>
   signIn: (prompt?: 'select_account' | 'consent') => Promise<void>
   signOut: () => void
   syncDrive: () => Promise<void>

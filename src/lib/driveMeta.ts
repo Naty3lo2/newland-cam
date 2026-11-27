@@ -58,15 +58,20 @@ export function noteDescription(item: UploadMeta): string {
   ].join('\n')
 }
 
-export function noteFileText(input: { jobsiteName: string; capturedAtLocal: string; text: string }): string {
-  return [
+export function noteFileText(input: {
+  jobsiteName: string
+  capturedAtLocal: string
+  text: string
+  audioFilenames?: readonly string[]
+}): string {
+  const lines = [
     `${brand.appName} jobsite note`,
     `Jobsite: ${input.jobsiteName}`,
     `Written: ${input.capturedAtLocal}`,
-    '',
-    input.text.trim(),
-    '',
-  ].join('\n')
+  ]
+  for (const name of input.audioFilenames ?? []) lines.push(`Audio: ${name}`)
+  lines.push('', input.text.trim(), '')
+  return lines.join('\n')
 }
 
 /**

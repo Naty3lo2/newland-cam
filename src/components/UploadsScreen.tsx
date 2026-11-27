@@ -110,7 +110,7 @@ function UploadRow({
       <div className="min-w-0 flex-1">
         <p className="truncate text-[14px] font-semibold">{item.jobsiteName ?? 'No jobsite'}</p>
         <p className="truncate text-[12px] text-[var(--nc-muted)]">
-          {item.kind === 'note' ? 'Jobsite note' : item.tag} · {formatBytes(item.byteSize)}
+          {item.kind === 'note' ? (item.mimeType.startsWith('audio/') ? 'Voice recording' : 'Jobsite note') : item.tag} · {formatBytes(item.byteSize)}
         </p>
         <p className={`mt-1 text-[13px] leading-snug ${item.status === 'failed' ? 'text-[var(--nc-danger)]' : 'text-[var(--nc-muted)]'}`}>
           {label}

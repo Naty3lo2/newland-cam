@@ -1,0 +1,233 @@
+import { describe, expect, it } from 'vitest'
+import { noteFileText } from './driveMeta'
+import { buildNoteAudioFilename } from './filename'
+import {
+  VOICE_ACTIVE_LIMIT_MS,
+  VOICE_AUTOSAVE_MS,
+  assembleSegments,
+  displayTranscript,
+  elapsedActiveMs,
+  formatRecordedTime,
+  initialVoiceState,
+  mergeTranscript,
+  pulseRecordingAlert,
+  reduceVoice,
+  stateFromDraft,
+  voiceDraftRecord,
+  type VoiceState,
+} from './voiceSession'
+
+function start(now = 0): VoiceState {
+  return reduceVoice(initialVoiceState(), { type: 'start', now })
+}
+
+describe('voice transcript merge', () => {
+  it('appends a new sentence', () => {
+    expect(mergeTranscript('North wall is open.', 'Needs a header.')).toBe('North wall is open. Needs a header.')
+  })
+
+  it('does not duplicate a phrase iOS repeats on restart', () => {
+    expect(mergeTranscript('the north wall is cracked', 'the north wall is cracked')).toBe('the north wall is cracked')
+    expect(mergeTranscript('the north wall is cracked', 'is cracked and needs paint')).toBe(
+      'the north wall is cracked and needs paint',
+    )
+  })
+
+  it('keeps a manual edit and only appends speech that follows it', () => {
+    let state = start()
+    state = reduceVoice(state, { type: 'result', text: 'north wall cracked' })
+    state = reduceVoice(state, { type: 'edit', text: 'north wall is cracked' })
+    state = reduceVoice(state, { type: 'result', text: 'north wall cracked and wet' })
+    expect(displayTranscript(state)).toBe('north wall is cracked and wet')
+  })
+})
+
+describe('voice recognition restart', () => {
+  it('restarts on speech end while the user is still recording and keeps the clock', () => {
+    let state = start(0)
+    state = reduceVoice(state, { type: 'result', text: 'walk one' })
+    state = reduceVoice(state, { type: 'speech-end', now: 60_000 })
+    expect(state.phase).toBe('recording')
+    expect(state.speechGeneration).toBe(2)
+    expect(state.segmentStartedAt).toBe(0)
+    expect(displayTranscript(state)).toBe('walk one')
+    expect(elapsedActiveMs(state, 60_000)).toBe(60_000)
+  })
+
+  it('keeps dictating through ten minute-long sessions without duplicating', () => {
+    let state = start(0)
+    for (let minute = 1; minute <= 10; minute += 1) {
+      state = reduceVoice(state, { type: 'result', text: `walk ${minute}` })
+      state = reduceVoice(state, { type: 'speech-end', now: minute * 60_000 })
+      expect(state.phase).toBe('recording')
+    }
+    expect(state.speechGeneration).toBe(11)
+    expect(displayTranscript(state)).toBe(
+      'walk 1 walk 2 walk 3 walk 4 walk 5 walk 6 walk 7 walk 8 walk 9 walk 10',
+    )
+    expect(elapsedActiveMs(state, 10 * 60_000)).toBe(10 * 60_000)
+    expect(10 * 60_000).toBeLessThan(VOICE_ACTIVE_LIMIT_MS)
+  })
+
+  it('does not restart after the user pauses', () => {
+    let state = start(0)
+    state = reduceVoice(state, { type: 'result', text: 'hold here' })
+    const generation = state.speechGeneration
+    state = reduceVoice(state, { type: 'pause', now: 5_000 })
+    state = reduceVoice(state, { type: 'speech-end', now: 5_100 })
+    expect(state.phase).toBe('paused')
+    expect(state.speechGeneration).toBe(generation)
+    expect(displayTranscript(state)).toBe('hold here')
+    expect(state.elapsedMs).toBe(5_000)
+    expect(elapsedActiveMs(state, 20_000)).toBe(5_000)
+  })
+
+  it('treats no-speech as a restart and blocks permission errors', () => {
+    let quiet = start()
+    quiet = reduceVoice(quiet, { type: 'speech-error', error: 'no-speech', now: 1_000 })
+    expect(quiet.phase).toBe('recording')
+    quiet = reduceVoice(quiet, { type: 'speech-end', now: 1_000 })
+    expect(quiet.phase).toBe('recording')
+    expect(quiet.speechGeneration).toBe(2)
+
+    let denied = start()
+    denied = reduceVoice(denied, { type: 'result', text: 'before the block' })
+    denied = reduceVoice(denied, { type: 'speech-error', error: 'not-allowed', now: 4_000 })
+    expect(denied.phase).toBe('interrupted')
+    expect(denied.alert).toBe(true)
+    expect(displayTranscript(denied)).toBe('before the block')
+    expect(denied.elapsedMs).toBe(4_000)
+    const generation = denied.speechGeneration
+    denied = reduceVoice(denied, { type: 'speech-end', now: 4_100 })
+    expect(denied.speechGeneration).toBe(generation)
+  })
+
+  it('stops retrying a recognizer that will not start and leaves the note recording', () => {
+    let state = start()
+    state = reduceVoice(state, { type: 'speech-start-failed', now: 1 })
+    state = reduceVoice(state, { type: 'speech-start-failed', now: 2 })
+    expect(state.transcriptStalled).toBe(false)
+    state = reduceVoice(state, { type: 'speech-start-failed', now: 3 })
+    expect(state.phase).toBe('recording')
+    expect(state.transcriptStalled).toBe(true)
+    const generation = state.speechGeneration
+    state = reduceVoice(state, { type: 'speech-end', now: 4 })
+    expect(state.speechGeneration).toBe(generation)
+  })
+})
+
+describe('voice autosave and recovery', () => {
+  it('snapshots text on each result and restores it paused', () => {
+    let state = start(1_000)
+    state = reduceVoice(state, { type: 'result', text: 'slab is wet' })
+    const draft = voiceDraftRecord({
+      id: 'draft-1',
+      jobsiteId: 'site-1',
+      state,
+      now: 4_000,
+      mimeType: 'audio/mp4',
+      chunkCount: 2,
+      nextSegment: 1,
+    })
+    expect(draft.text).toBe('slab is wet')
+    expect(draft.elapsedMs).toBe(3_000)
+    expect(draft.chunkCount).toBe(2)
+    expect(VOICE_AUTOSAVE_MS).toBeLessThanOrEqual(5_000)
+
+    const restored = stateFromDraft(draft)
+    expect(restored.phase).toBe('paused')
+    expect(displayTranscript(restored)).toBe('slab is wet')
+    expect(restored.elapsedMs).toBe(3_000)
+    const resumed = reduceVoice(restored, { type: 'resume', now: 9_000 })
+    expect(elapsedActiveMs(resumed, 11_000)).toBe(5_000)
+  })
+
+  it('checkpoints elapsed time without counting a pause', () => {
+    let state = start(0)
+    state = reduceVoice(state, { type: 'checkpoint', now: 3_000 })
+    state = reduceVoice(state, { type: 'checkpoint', now: 6_000 })
+    expect(elapsedActiveMs(state, 6_000)).toBe(6_000)
+    state = reduceVoice(state, { type: 'pause', now: 7_500 })
+    state = reduceVoice(state, { type: 'resume', now: 10_000 })
+    expect(elapsedActiveMs(state, 12_000)).toBe(9_500)
+  })
+
+  it('pauses at the soft limit without dropping the transcript', () => {
+    let state = start(0)
+    state = reduceVoice(state, { type: 'result', text: 'still walking' })
+    state = reduceVoice(state, { type: 'limit', now: VOICE_ACTIVE_LIMIT_MS })
+    expect(state.phase).toBe('paused')
+    expect(state.alert).toBe(true)
+    expect(displayTranscript(state)).toBe('still walking')
+    expect(state.elapsedMs).toBe(VOICE_ACTIVE_LIMIT_MS)
+    expect(formatRecordedTime(state.elapsedMs)).toBe('60:00')
+  })
+})
+
+describe('voice interruptions', () => {
+  it('keeps the transcript and asks to resume once when the mic track ends', () => {
+    let state = start(0)
+    state = reduceVoice(state, { type: 'result', text: 'door frame' })
+    state = reduceVoice(state, { type: 'track-ended', now: 8_000 })
+    expect(state.phase).toBe('interrupted')
+    expect(state.alert).toBe(false)
+    expect(state.autoResumeToken).toBe(1)
+    expect(displayTranscript(state)).toBe('door frame')
+    expect(state.elapsedMs).toBe(8_000)
+
+    state = reduceVoice(state, { type: 'resume', now: 8_200 })
+    state = reduceVoice(state, { type: 'track-ended', now: 8_400 })
+    expect(state.alert).toBe(true)
+    expect(state.autoResumeToken).toBe(1)
+    expect(displayTranscript(state)).toBe('door frame')
+  })
+
+  it('alerts when the microphone cannot be opened again', () => {
+    let state = start()
+    state = reduceVoice(state, { type: 'result', text: 'kept' })
+    state = reduceVoice(state, {
+      type: 'audio-start-failed',
+      now: 2_000,
+      reason: 'Microphone is unavailable. Your note is still on this phone.',
+    })
+    expect(state.phase).toBe('interrupted')
+    expect(state.alert).toBe(true)
+    expect(displayTranscript(state)).toBe('kept')
+    const pulses: number[][] = []
+    pulseRecordingAlert((pattern) => {
+      pulses.push(pattern as number[])
+      return true
+    })
+    expect(pulses[0]?.length).toBeGreaterThan(0)
+  })
+
+  it('names the audio file next to the transcript', () => {
+    const filename = buildNoteAudioFilename('20261127-235000', 'audio/mp4;codecs=mp4a', 1)
+    const second = buildNoteAudioFilename('20261127-235000', 'audio/webm;codecs=opus', 2)
+    expect(filename).toBe('20261127-235000_note.m4a')
+    expect(second).toBe('20261127-235000_note-2.webm')
+    expect(
+      noteFileText({
+        jobsiteName: 'River Warehouse',
+        capturedAtLocal: '2026:11:27 23:50:00',
+        text: 'North wall is open.',
+        audioFilenames: [filename],
+      }),
+    ).toContain(`Audio: ${filename}`)
+  })
+
+  it('assembles audio chunks in segment order', () => {
+    const blobs = assembleSegments(
+      [
+        { segment: 1, index: 0, blob: new Blob(['b']) },
+        { segment: 0, index: 1, blob: new Blob(['B']) },
+        { segment: 0, index: 0, blob: new Blob(['A']) },
+      ],
+      'audio/mp4',
+    )
+    expect(blobs).toHaveLength(2)
+    expect(blobs[0]?.size).toBe(2)
+    expect(blobs[1]?.size).toBe(1)
+    expect(blobs[0]?.type).toBe('audio/mp4')
+  })
+})
