@@ -52,13 +52,11 @@ Internal apps only work for people in that Workspace. They do not show the “un
 2. Application type: **Web application**.
 3. Name: **Newland Cam Web**.
 4. **Authorized JavaScript origins** — one per line, no path:
-   - `http://127.0.0.1:4731` for local testing
-   - `http://localhost:4731` if you also open it that way
-   - `https://your-real-domain.example` for the deployed site
-5. **Authorized redirect URIs** — the full address the browser returns to, including the trailing slash if the site uses one:
-   - `http://127.0.0.1:4731/`
+   - `http://localhost:4731` for local testing
+   - `https://naty3lo2.github.io` for the live site (no `/newland-cam` on an origin)
+5. **Authorized redirect URIs** — the full address the browser returns to, including the trailing slash:
    - `http://localhost:4731/`
-   - `https://your-real-domain.example/`
+   - `https://naty3lo2.github.io/newland-cam/`
 6. Create the client.
 7. Copy the **Client ID**. It looks like `something.apps.googleusercontent.com`.
 8. Ignore the client secret. This app never uses it. A secret in the frontend would be visible to anyone who can load the site.
@@ -141,12 +139,18 @@ Dumping the same photo again to the same jobsite should land as **Already in thi
 
 ## 8. Deploy
 
-Build command: `npm run build`  
-Output directory: `dist`
+The live site is GitHub Pages: https://naty3lo2.github.io/newland-cam/
 
-Set the same `VITE_GOOGLE_CLIENT_ID` and `VITE_ALLOWED_EMAILS` in the host’s environment **before** the build. Cloudflare Pages and Netlify both do this under their environment-variable settings.
+`npm run build` reads the committed `.env.production` (public client ID and allowlist) and writes `dist/` with every asset under `/newland-cam/`. Pushing `main` runs `.github/workflows/deploy.yml`, which publishes that folder. In the GitHub repo, set **Settings → Pages → Source** to **GitHub Actions**.
 
-Add the live `https://…` origin and redirect URI to the OAuth client from step 4, then deploy again if you had to add them after the first build. The values are baked in, but the redirect URI is checked by Google at sign-in, so the Cloud client must list the live address even if the build already has the client ID.
+On the OAuth client, add these two values and no others for the live site:
+
+- Authorized JavaScript origin: `https://naty3lo2.github.io`
+- Authorized redirect URI: `https://naty3lo2.github.io/newland-cam/`
+
+The iPhone redirect flow sends that redirect URI exactly. The desktop popup is checked against the JavaScript origin, which has no path.
+
+`npm run dev` still serves http://localhost:4731/ at the site root and does not load `.env.production`. Copy the same public values into `.env.local` when you want to sign in on your computer. Opening 127.0.0.1 still sends Google back to `http://localhost:4731/`.
 
 Serve the site over HTTPS. The phone will not offer install, camera, or location on a plain `http://` address other than localhost.
 

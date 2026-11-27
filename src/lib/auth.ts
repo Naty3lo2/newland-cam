@@ -1,7 +1,7 @@
 import { brand } from '../config/brand'
 import { allowedEmails, companyDriveRoot, driveConfigured, googleClientId } from './env'
 import { fetchGoogleEmail, revokeToken } from './googleAccount'
-import { hasDriveScope, isTokenFresh, parseOAuthHash, randomState } from './oauth'
+import { hasDriveScope, isTokenFresh, oauthRedirectUri, parseOAuthHash, randomState } from './oauth'
 
 const STATE_KEY = `${brand.storageKey}.oauth-state`
 const SESSION_KEY = `${brand.storageKey}.session`
@@ -54,10 +54,7 @@ export function isIos(): boolean {
 }
 
 export function currentRedirectUri(): string {
-  const url = new URL(window.location.href)
-  url.hash = ''
-  url.search = ''
-  return url.toString()
+  return oauthRedirectUri(window.location.href)
 }
 
 export function loadSession(now = Date.now()): StoredSession | null {

@@ -12,7 +12,7 @@ import { dedupKey, sha256Hex } from './hash'
 import { photoGpsForIngest } from './ingest'
 import { mergeDriveJobsites } from './mergeJobsites'
 import { chooseExistingFolder, cleanFolderName, driveNameSearchToken, normalizeName } from './normalize'
-import { hasDriveScope, isTokenFresh, parseOAuthHash } from './oauth'
+import { GITHUB_PAGES_REDIRECT_URI, LOCAL_REDIRECT_URI, hasDriveScope, isTokenFresh, oauthRedirectUri, parseOAuthHash } from './oauth'
 import { DriveAuthError, DriveRequestError, NetworkError, classifyUploadError } from './queuePolicy'
 import { suggestJobsiteForPhoto } from './suggest'
 import type { Jobsite, UploadMeta } from '../types'
@@ -240,6 +240,18 @@ describe('oauth', () => {
       expect(result.expiresIn).toBe(3600)
     }
     expect(hasDriveScope('https://www.googleapis.com/auth/drive.file')).toBe(false)
+  })
+
+  it('sends the GitHub Pages redirect exactly, and localhost for local dev', () => {
+    expect(oauthRedirectUri('https://naty3lo2.github.io/newland-cam/')).toBe(GITHUB_PAGES_REDIRECT_URI)
+    expect(oauthRedirectUri('https://naty3lo2.github.io/newland-cam')).toBe(GITHUB_PAGES_REDIRECT_URI)
+    expect(oauthRedirectUri('https://naty3lo2.github.io/newland-cam/index.html')).toBe(GITHUB_PAGES_REDIRECT_URI)
+    expect(oauthRedirectUri('https://naty3lo2.github.io/newland-cam/#access_token=abc&state=s')).toBe(
+      GITHUB_PAGES_REDIRECT_URI,
+    )
+    expect(GITHUB_PAGES_REDIRECT_URI).toBe('https://naty3lo2.github.io/newland-cam/')
+    expect(oauthRedirectUri('http://localhost:4731/')).toBe(LOCAL_REDIRECT_URI)
+    expect(oauthRedirectUri('http://127.0.0.1:4731/')).toBe('http://localhost:4731/')
   })
 
   it('treats a token as stale a minute early', () => {
