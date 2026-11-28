@@ -25,6 +25,17 @@ document.body.style.color = colors.text
 
 captureRedirectResult()
 
+if ('serviceWorker' in navigator) {
+  let hadController = Boolean(navigator.serviceWorker.controller)
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) {
+      hadController = true
+      return
+    }
+    window.location.reload()
+  })
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

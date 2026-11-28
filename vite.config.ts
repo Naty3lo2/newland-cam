@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
@@ -27,6 +28,16 @@ function siteBase(mode: string): string {
   return mode === 'production' ? '/newland-cam/' : '/'
 }
 
+function appBuild(): string {
+  const fromEnv = process.env.VITE_APP_BUILD || process.env.GITHUB_SHA
+  if (fromEnv) return fromEnv.slice(0, 7)
+  try {
+    return execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim()
+  } catch {
+    return 'dev'
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const base = siteBase(mode)
   const manifest = {
@@ -49,6 +60,9 @@ export default defineConfig(({ mode }) => {
 
   return {
     base,
+    define: {
+      __APP_BUILD__: JSON.stringify(appBuild()),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -82,6 +96,8 @@ export default defineConfig(({ mode }) => {
         includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'pwa-192.png', 'pwa-512.png', 'pwa-maskable-512.png'],
         manifest,
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,svg,png,webmanifest,ico}'],
           navigateFallback: 'index.html',
         },

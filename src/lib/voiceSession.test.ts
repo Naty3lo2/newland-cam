@@ -12,6 +12,8 @@ import {
   elapsedActiveMs,
   formatRecordedTime,
   initialVoiceState,
+  userResumeDelayMs,
+  userTapMayStartSpeech,
   mergeTranscript,
   pulseRecordingAlert,
   reduceVoice,
@@ -160,6 +162,95 @@ describe('voice recognition restart', () => {
     expect(state.speechGeneration).toBe(generation)
   })
 
+  it('pause then resume twice, and a late end from the aborted recognizer does not restart', () => {
+    let state = start(0)
+    const firstListen = state.listenId
+    state = reduceVoice(state, { type: 'speech-started', now: 10, listenId: firstListen })
+    state = reduceVoice(state, { type: 'result', text: 'north wall', listenId: firstListen })
+    state = reduceVoice(state, { type: 'pause', now: 1_000 })
+    expect(state.phase).toBe('paused')
+    expect(state.listenId).not.toBe(firstListen)
+    state = reduceVoice(state, { type: 'speech-end', now: 1_100, listenId: firstListen })
+    state = reduceVoice(state, { type: 'speech-error', error: 'aborted', now: 1_120, listenId: firstListen })
+    state = reduceVoice(state, { type: 'speech-start-failed', now: 1_140, error: 'InvalidStateError', listenId: firstListen })
+    expect(state.phase).toBe('paused')
+    expect(state.speechGeneration).toBe(1)
+    expect(finalTranscript(state)).toBe('north wall')
+
+    state = reduceVoice(state, { type: 'resume', now: 2_000 })
+    expect(state.phase).toBe('recording')
+    expect(state.speechStartFailures).toBe(0)
+    expect(state.transcriptStalled).toBe(false)
+    expect(state.rapidRestartAts).toEqual([])
+    expect(userTapMayStartSpeech(state)).toBe(true)
+    const secondListen = state.listenId
+    state = reduceVoice(state, { type: 'speech-started', now: 2_000, listenId: secondListen })
+    state = reduceVoice(state, { type: 'speech-end', now: 2_100, listenId: firstListen })
+    expect(state.phase).toBe('recording')
+    expect(state.recognizerStatus).toBe('running')
+    expect(state.listenId).toBe(secondListen)
+
+    state = reduceVoice(state, { type: 'pause', now: 3_000 })
+    state = reduceVoice(state, { type: 'speech-end', now: 3_100, listenId: secondListen })
+    expect(state.phase).toBe('paused')
+    state = reduceVoice(state, { type: 'resume', now: 4_000 })
+    expect(state.phase).toBe('recording')
+    expect(state.speechStartFailures).toBe(0)
+    expect(finalTranscript(state)).toBe('north wall')
+    expect(elapsedActiveMs(state, 4_000)).toBe(2_000)
+    expect(userResumeDelayMs(state)).toBe(0)
+  })
+
+  it('a second Pause then Resume drops a carried-over backoff', () => {
+    let state = start(0)
+    state = reduceVoice(state, { type: 'speech-started', now: 10, listenId: state.listenId })
+    state = reduceVoice(state, { type: 'result', text: 'first pass', listenId: state.listenId })
+    state = reduceVoice(state, { type: 'pause', now: 60_000 })
+    state = reduceVoice(state, { type: 'resume', now: 61_000 })
+    const firstResume = state.listenId
+    state = reduceVoice(state, { type: 'speech-started', now: 61_000, listenId: firstResume })
+    for (let attempt = 0; attempt < VOICE_MAX_SPEECH_FAILURES - 1; attempt += 1) {
+      state = reduceVoice(state, {
+        type: 'speech-start-failed',
+        now: 70_000 + attempt * 40,
+        error: 'InvalidStateError',
+        listenId: state.listenId,
+      })
+    }
+    expect(restartDelayMs(state.speechStartFailures)).toBeGreaterThan(1_000)
+    const backedOff = state.listenId
+    state = reduceVoice(state, { type: 'pause', now: 120_000 })
+    state = reduceVoice(state, { type: 'speech-end', now: 120_500, listenId: backedOff })
+    state = reduceVoice(state, { type: 'speech-error', error: 'aborted', now: 120_600, listenId: backedOff })
+    expect(state.phase).toBe('paused')
+    expect(userResumeDelayMs(state)).toBe(0)
+    state = reduceVoice(state, { type: 'resume', now: 121_000 })
+    expect(state.phase).toBe('recording')
+    expect(state.speechStartFailures).toBe(0)
+    expect(state.rapidRestartAts).toEqual([])
+    expect(state.transcriptStalled).toBe(false)
+    expect(userResumeDelayMs(reduceVoice(state, { type: 'pause', now: 130_000 }))).toBe(0)
+    expect(finalTranscript(state)).toBe('first pass')
+  })
+
+  it('a Resume tap clears a restart lockout', () => {
+    let state = start(0)
+    for (let attempt = 0; attempt < VOICE_MAX_SPEECH_FAILURES; attempt += 1) {
+      state = reduceVoice(state, {
+        type: 'speech-start-failed',
+        now: 1_000 + attempt,
+        error: 'InvalidStateError',
+      })
+    }
+    expect(state.transcriptStalled).toBe(true)
+    expect(userTapMayStartSpeech(state)).toBe(true)
+    state = reduceVoice(state, { type: 'resume', now: 9_000 })
+    expect(state.phase).toBe('recording')
+    expect(state.transcriptStalled).toBe(false)
+    expect(state.speechStartFailures).toBe(0)
+    expect(state.rapidRestartAts).toEqual([])
+  })
+
   it('pause and stop win over a restart that is still in flight', () => {
     let paused = reduceVoice(start(0), { type: 'pause', now: 100 })
     const pausedGeneration = paused.speechGeneration
@@ -258,8 +349,14 @@ describe('voice interruptions', () => {
 
   it('formats the hidden on-device debug line', () => {
     expect(
-      voiceDebugLine({ recognizer: 'running', restarts: 4, lastError: 'audio-capture', recorder: 'off' }),
-    ).toBe('recognizer running · restarts 4 · last audio-capture · recorder off')
+      voiceDebugLine({
+        build: '64bf91a',
+        recognizer: 'running',
+        restarts: 4,
+        lastError: 'audio-capture',
+        recorder: 'off',
+      }),
+    ).toBe('build 64bf91a · recognizer running · restarts 4 · last audio-capture · recorder off')
   })
 
   it('alerts when the microphone cannot be opened again', () => {

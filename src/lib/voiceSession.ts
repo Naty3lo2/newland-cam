@@ -45,12 +45,31 @@ export function restartDelayMs(consecutiveFailures: number): number {
 }
 
 export function voiceDebugLine(input: {
+  build: string
   recognizer: string
   restarts: number
   lastError: string | null
   recorder: string
 }): string {
-  return `recognizer ${input.recognizer} · restarts ${input.restarts} · last ${input.lastError || 'none'} · recorder ${input.recorder}`
+  return `build ${input.build} · recognizer ${input.recognizer} · restarts ${input.restarts} · last ${input.lastError || 'none'} · recorder ${input.recorder}`
+}
+
+/** A Resume or Start tap may call recognition.start() immediately, even after a lockout. */
+export function userTapMayStartSpeech(state: VoiceState): boolean {
+  return !(state.phase === 'recording' && state.recognizerStatus === 'running')
+}
+
+/**
+ * Automatic restarts may wait. A user tap must not: Resume clears the failure
+ * count, so the delay in front of that start() is always zero.
+ */
+export function userResumeDelayMs(state: VoiceState): number {
+  if (!userTapMayStartSpeech(state)) return 0
+  const resumed =
+    state.phase === 'recording' && state.recognizerStatus === 'running'
+      ? state
+      : reduceVoice(state, { type: 'resume', now: 0 })
+  return resumed.speechStartFailures === 0 ? 0 : restartDelayMs(resumed.speechStartFailures)
 }
 
 /** Resolves with the pending value, or with `fallback` if it does not finish in time. */
@@ -97,6 +116,8 @@ export type VoiceState = {
   restartCount: number
   rapidRestartAts: number[]
   recognizerStatus: 'off' | 'starting' | 'running' | 'stopped'
+  /** Bumped on Start, Pause, Resume, and Stop so a late onend from an aborted recognizer is ignored. */
+  listenId: number
 }
 
 export type VoiceEvent =
@@ -106,11 +127,11 @@ export type VoiceEvent =
   | { type: 'stop'; now: number }
   | { type: 'reset' }
   | { type: 'edit'; text: string }
-  | { type: 'result'; text: string; interim?: string }
-  | { type: 'speech-started'; now: number }
-  | { type: 'speech-end'; now: number }
-  | { type: 'speech-error'; error: string; now: number }
-  | { type: 'speech-start-failed'; now: number; error?: string }
+  | { type: 'result'; text: string; interim?: string; listenId?: number }
+  | { type: 'speech-started'; now: number; listenId?: number }
+  | { type: 'speech-end'; now: number; listenId?: number }
+  | { type: 'speech-error'; error: string; now: number; listenId?: number }
+  | { type: 'speech-start-failed'; now: number; error?: string; listenId?: number }
   | { type: 'track-ended'; now: number }
   | { type: 'permission-lost'; now: number }
   | { type: 'audio-start-failed'; now: number; reason: string }
@@ -153,6 +174,7 @@ export function initialVoiceState(): VoiceState {
     restartCount: 0,
     rapidRestartAts: [],
     recognizerStatus: 'off',
+    listenId: 0,
   }
 }
 
@@ -236,6 +258,10 @@ function freezeElapsed(state: VoiceState, now: number): VoiceState {
   }
 }
 
+function ignoredListen(state: VoiceState, listenId: number | undefined): boolean {
+  return listenId != null && listenId !== state.listenId
+}
+
 export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
   switch (event.type) {
     case 'reset':
@@ -257,6 +283,7 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         recognizerStatus: 'starting',
         speechGeneration: state.speechGeneration + 1,
         audioGeneration: state.audioGeneration + 1,
+        listenId: state.listenId + 1,
       }
     }
     case 'pause': {
@@ -269,15 +296,17 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         lastSpeechError: null,
         sessionStartedAt: null,
         recognizerStatus: 'stopped',
+        listenId: state.listenId + 1,
       }
     }
     case 'resume': {
-      if (state.phase === 'recording') return state
+      if (state.phase === 'recording' && state.recognizerStatus === 'running') return state
       return {
         ...commitSession(state),
         phase: 'recording',
         captureWanted: true,
-        segmentStartedAt: event.now,
+        segmentStartedAt: state.phase === 'recording' ? state.segmentStartedAt ?? event.now : event.now,
+        elapsedMs: state.phase === 'recording' ? state.elapsedMs : freezeElapsed(state, event.now).elapsedMs,
         interruptedReason: null,
         alert: false,
         transcriptStalled: false,
@@ -288,6 +317,7 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         recognizerStatus: 'starting',
         speechGeneration: state.speechGeneration + 1,
         audioGeneration: state.audioGeneration + 1,
+        listenId: state.listenId + 1,
       }
     }
     case 'stop':
@@ -299,6 +329,7 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         lastSpeechError: null,
         sessionStartedAt: null,
         recognizerStatus: 'stopped',
+        listenId: state.listenId + 1,
       }
     case 'edit':
       return {
@@ -309,12 +340,14 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         editedFrom: state.sessionText,
       }
     case 'result': {
+      if (ignoredListen(state, event.listenId)) return state
       if (state.phase !== 'recording') return state
       const sessionText =
         state.editedFrom != null ? stripRecognizedPrefix(event.text, state.editedFrom) : event.text
       return { ...state, sessionText, interimText: event.interim ?? '' }
     }
     case 'speech-started': {
+      if (ignoredListen(state, event.listenId)) return state
       if (state.phase !== 'recording') return state
       return {
         ...state,
@@ -324,6 +357,7 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
       }
     }
     case 'speech-error': {
+      if (ignoredListen(state, event.listenId)) return state
       if (state.phase !== 'recording') return { ...state, lastSpeechError: event.error, recognizerStatus: 'stopped' }
       if (FATAL_SPEECH_ERRORS.has(event.error)) {
         return {
@@ -340,6 +374,7 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
       return { ...state, lastSpeechError: event.error }
     }
     case 'speech-end': {
+      if (ignoredListen(state, event.listenId)) return state
       if (state.phase !== 'recording' || !state.captureWanted || state.transcriptStalled) {
         return { ...commitSession(state), lastSpeechError: null, sessionStartedAt: null, recognizerStatus: 'stopped' }
       }
@@ -375,6 +410,7 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
       }
     }
     case 'speech-start-failed': {
+      if (ignoredListen(state, event.listenId)) return state
       if (state.phase !== 'recording' || state.transcriptStalled) {
         return { ...state, recognizerStatus: 'stopped', lastSpeechError: event.error ?? state.lastSpeechError }
       }

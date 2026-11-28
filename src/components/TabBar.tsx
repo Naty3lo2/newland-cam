@@ -1,4 +1,5 @@
 import { Camera, CloudUpload, Folder } from 'lucide-react'
+import { appBuild } from '../buildId'
 import { brand } from '../config/brand'
 import { useApp, type TabId } from '../state/useApp'
 
@@ -15,9 +16,10 @@ export function TabBar() {
   ).length
   return (
     <nav
-      className="grid shrink-0 grid-cols-3 border-t border-[var(--nc-line)] bg-[var(--nc-bg)] px-2 pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))]"
+      className="shrink-0 border-t border-[var(--nc-line)] bg-[var(--nc-bg)] px-2 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))]"
       aria-label="Primary"
     >
+      <div className="grid grid-cols-3">
       {tabs.map((item) => {
         const active = tab === item.id
         const Icon = item.icon
@@ -44,6 +46,10 @@ export function TabBar() {
           </button>
         )
       })}
+      </div>
+      <p data-testid="build-id" className="pt-0.5 text-center text-[10px] tracking-wide text-[var(--nc-muted)]">
+        {appBuild}
+      </p>
       <span className="sr-only">{brand.appName}</span>
     </nav>
   )
