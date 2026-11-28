@@ -1,6 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { brand } from '../config/brand'
-import type { Jobsite, UploadMeta, UploadStatus } from '../types'
+import type { Jobsite, SavedNote, UploadMeta, UploadStatus } from '../types'
 import { dedupKey } from './hash'
 import { parseVoiceChunkKey, type VoiceChunk, type VoiceDraftRecord } from './voiceSession'
 
@@ -37,10 +37,16 @@ interface NewlandDB extends DBSchema {
     key: string
     value: Blob
   }
+  savedNotes: {
+    key: string
+    value: SavedNote
+    indexes: { 'by-jobsite': string }
+  }
 }
 
 const DB_NAME = brand.storageKey
-const DB_VERSION = 2
+const DB_VERSION = 3
+export const SAVED_NOTES_PER_JOB = 50
 const VOICE_DRAFT_KEY = 'active'
 
 let databasePromise: Promise<IDBPDatabase<NewlandDB>> | null = null
@@ -60,10 +66,28 @@ export function database(): Promise<IDBPDatabase<NewlandDB>> {
         if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings')
         if (!db.objectStoreNames.contains('voiceDrafts')) db.createObjectStore('voiceDrafts')
         if (!db.objectStoreNames.contains('voiceChunks')) db.createObjectStore('voiceChunks')
+        if (!db.objectStoreNames.contains('savedNotes')) {
+          const notes = db.createObjectStore('savedNotes', { keyPath: 'id' })
+          notes.createIndex('by-jobsite', 'jobsiteId')
+        }
       },
     })
   }
   return databasePromise
+}
+
+export async function listSavedNotes(): Promise<SavedNote[]> {
+  const rows = await (await database()).getAll('savedNotes')
+  return rows.sort((a, b) => b.createdAt - a.createdAt)
+}
+
+export async function rememberSavedNote(note: SavedNote): Promise<void> {
+  const db = await database()
+  await db.put('savedNotes', note)
+  const mine = (await db.getAllFromIndex('savedNotes', 'by-jobsite', note.jobsiteId)).sort(
+    (a, b) => b.createdAt - a.createdAt,
+  )
+  await Promise.all(mine.slice(SAVED_NOTES_PER_JOB).map((extra) => db.delete('savedNotes', extra.id)))
 }
 
 export async function listJobsites(): Promise<Jobsite[]> {

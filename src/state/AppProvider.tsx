@@ -6,18 +6,21 @@ import {
   deleteUpload,
   getBlob,
   listJobsites,
+  listSavedNotes,
   listUploads,
   putBlob,
   putJobsite,
   putUpload,
+  rememberSavedNote,
 } from '../lib/db'
-import { DriveClient } from '../lib/drive'
+import { DriveClient, type DriveListedFile } from '../lib/drive'
 import { nearestJobsite } from '../lib/geo'
 import { buildNoteAudioUpload, buildNoteUpload, buildPhotoUpload } from '../lib/ingest'
 import { buildNoteAudioFilename, formatLocalStamp } from '../lib/filename'
 import { mergeDriveJobsites } from '../lib/mergeJobsites'
+import { jobNamePool, findSimilarJob } from '../lib/jobName'
 import { cleanFolderName, normalizeName } from '../lib/normalize'
-import { classifyUploadError, DriveAuthError } from '../lib/queuePolicy'
+import { classifyUploadError, DriveAuthError, DriveRequestError } from '../lib/queuePolicy'
 import { sendToDrive } from '../lib/sendToDrive'
 import { connectionBanner } from '../lib/connection'
 import { allowedEmails, driveConfigured } from '../lib/env'
@@ -32,7 +35,7 @@ import {
   requestGoogleToken,
   takeRedirectResult,
 } from '../lib/auth'
-import type { Jobsite, JobsiteDraft, UploadMeta } from '../types'
+import type { Jobsite, JobsiteDraft, SavedNote, UploadMeta } from '../types'
 import { openDumpPicker, openTakePicker } from './pickers'
 import {
   AppContext,
@@ -54,6 +57,8 @@ type State = {
   tab: TabId
   jobsites: Jobsite[]
   uploads: UploadMeta[]
+  savedNotes: SavedNote[]
+  jobFolderId: string | null
   activeJobsiteId: string | null
   selectionSource: 'manual' | 'gps' | null
   nearby: NearbySite | null
@@ -111,6 +116,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       tab: 'camera',
       jobsites: [],
       uploads: [],
+      savedNotes: [],
+      jobFolderId: null,
       activeJobsiteId: storedId,
       selectionSource: storedId ? storedSource : null,
       nearby: null,
@@ -305,13 +312,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancel = false
     void (async () => {
-      const [jobsites, uploads] = await Promise.all([listJobsites(), listUploads()])
+      const [jobsites, uploads, savedNotes] = await Promise.all([listJobsites(), listUploads(), listSavedNotes()])
       if (cancel) return
       const storedId = localStorage.getItem(LAST_KEY)
       const active = jobsites.some((jobsite) => jobsite.id === storedId) ? storedId : null
       dispatch({
         jobsites,
         uploads,
+        savedNotes,
         activeJobsiteId: active,
         selectionSource: active ? (localStorage.getItem(SOURCE_KEY) === 'gps' ? 'gps' : 'manual') : null,
         installHint: isIos() && !isStandalone() && localStorage.getItem(INSTALL_KEY) !== '1',
@@ -495,6 +503,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return
     }
     const existing = draft.id ? current.jobsites.find((jobsite) => jobsite.id === draft.id) : undefined
+    const nameChanged = !existing || normalizeName(existing.name) !== normalizeName(name)
+    if (nameChanged) {
+      const remote = await lookupDriveJobNames()
+      if (remote.ok) {
+        const pool = jobNamePool(current.jobsites, remote.names, existing?.id ?? null)
+        const clash = findSimilarJob(name, pool, existing?.id ?? null)
+        if (clash?.exact) {
+          dispatch({ toast: `${clash.name} is already a job on this phone or a folder in Drive.` })
+          return
+        }
+      }
+    }
     const id = existing?.id ?? crypto.randomUUID()
     const now = Date.now()
     let driveFolderName = existing?.driveFolderName ?? null
@@ -768,9 +788,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   async function clearFinished(): Promise<void> {
     const finished = stateRef.current.uploads.filter((item) => item.status === 'done' || item.status === 'duplicate')
+    for (const item of finished) {
+      if (item.kind !== 'note' || !item.mimeType.startsWith('text/') || !item.jobsiteId) continue
+      if (stateRef.current.savedNotes.some((note) => note.id === item.id)) continue
+      const blob = await getBlob(item.id)
+      if (!blob) continue
+      await rememberSavedNote({
+        id: item.id,
+        jobsiteId: item.jobsiteId,
+        jobsiteName: item.jobsiteName ?? '',
+        filename: item.filename,
+        noteTypeLabel: null,
+        text: await blob.text(),
+        createdAt: item.createdAt,
+      })
+    }
     await Promise.all(finished.map((item) => deleteUpload(item.id)))
+    const savedNotes = await listSavedNotes()
     const ids = new Set(finished.map((item) => item.id))
-    dispatch((snapshot) => ({ uploads: snapshot.uploads.filter((item) => !ids.has(item.id)) }))
+    dispatch((snapshot) => ({
+      uploads: snapshot.uploads.filter((item) => !ids.has(item.id)),
+      savedNotes,
+    }))
   }
 
   async function saveNote(
@@ -795,6 +834,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const audioFilenames = files.map((file, index) =>
       buildNoteAudioFilename(stamp, file.mimeType || file.blob.type, index + 1),
     )
+    const takenFilenames = [
+      ...stateRef.current.savedNotes.filter((note) => note.jobsiteId === jobsite.id).map((note) => note.filename),
+      ...stateRef.current.uploads.filter((item) => item.jobsiteId === jobsite.id).map((item) => item.filename),
+    ]
     const textBuilt = await buildNoteUpload({
       text: trimmed || 'No transcript. The audio recording is attached.',
       jobsite,
@@ -803,7 +846,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       batchId,
       noteTypeLabel: noteType?.label ?? null,
       noteSlug: noteType?.slug ?? null,
+      takenFilenames,
     })
+    const remembered: SavedNote = {
+      id: textBuilt.meta.id,
+      jobsiteId: jobsite.id,
+      jobsiteName: jobsite.name,
+      filename: textBuilt.meta.filename,
+      noteTypeLabel: noteType?.label ?? null,
+      text: await textBuilt.blob.text(),
+      createdAt: textBuilt.meta.createdAt,
+    }
+    await rememberSavedNote(remembered)
     const audioBuilt = await Promise.all(
       files.map((file, index) =>
         buildNoteAudioUpload({
@@ -823,8 +877,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }))
     const connected = stateRef.current.auth.status === 'signed_in'
     const audioNote = files.length > 0 ? ' Transcript and audio queued.' : ''
+    const savedNotes = await listSavedNotes()
     dispatch((snapshot) => ({
       uploads: [...built.map((item) => item.meta), ...snapshot.uploads],
+      savedNotes,
       overlay: null,
       toast: connected
         ? `Note queued for ${jobsite.name}.${audioNote}`
@@ -888,7 +944,89 @@ export function AppProvider({ children }: { children: ReactNode }) {
       dispatch({ overlay: 'jobsites', editJobsiteId: null, intent: current.intent })
       return
     }
-    dispatch({ overlay: null, intent: null, assignIds: [], editJobsiteId: null })
+    dispatch({ overlay: null, intent: null, assignIds: [], editJobsiteId: null, jobFolderId: null })
+  }
+
+  async function lookupDriveJobNames(): Promise<{ ok: true; names: string[] } | { ok: false; reason: string }> {
+    if (!navigator.onLine) return { ok: false, reason: 'Offline. Checked jobs on this phone only.' }
+    const session = loadSession()
+    if (!session || stateRef.current.auth.status !== 'signed_in') {
+      return { ok: false, reason: 'Drive isn’t connected. Checked jobs on this phone only.' }
+    }
+    try {
+      const drive = driveRef.current ?? new DriveClient(session.accessToken)
+      driveRef.current = drive
+      const inspected = await drive.inspectJobs()
+      return { ok: true, names: inspected.folders.map((folder) => folder.name) }
+    } catch {
+      return { ok: false, reason: 'Couldn’t read Drive folders. Checked jobs on this phone only.' }
+    }
+  }
+
+  async function copyNoteText(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text)
+      dispatch({ toast: 'Note copied.' })
+    } catch {
+      dispatch({ toast: 'Could not copy. Try Share, or copy the text from Drive.' })
+    }
+  }
+
+  async function shareNoteText(title: string, text: string): Promise<void> {
+    if (typeof navigator.share !== 'function') {
+      dispatch({ toast: 'Sharing is not available in this browser. Use Copy.' })
+      return
+    }
+    try {
+      await navigator.share({ title, text })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      dispatch({ toast: 'Could not open the share sheet.' })
+    }
+  }
+
+  async function listJobDriveFiles(
+    jobsiteId: string,
+  ): Promise<{ ok: true; files: DriveListedFile[] } | { ok: false; message: string }> {
+    const jobsite = stateRef.current.jobsites.find((item) => item.id === jobsiteId)
+    if (!jobsite?.driveFolderId) {
+      return { ok: false, message: 'This job is not in Drive yet. The folder appears after the first upload.' }
+    }
+    if (!navigator.onLine) return { ok: false, message: 'You’re offline, so Drive files can’t be listed.' }
+    const session = loadSession()
+    if (!session) return { ok: false, message: 'Connect Google Drive to list this job’s files.' }
+    try {
+      const drive = driveRef.current ?? new DriveClient(session.accessToken)
+      driveRef.current = drive
+      return { ok: true, files: await drive.listJobFiles(jobsite.driveFolderId) }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not list Drive files.'
+      return { ok: false, message }
+    }
+  }
+
+  async function trashJobDriveFiles(ids: string[]): Promise<{ trashed: number; failed: string[] }> {
+    const session = loadSession()
+    if (!session) return { trashed: 0, failed: ids.map(() => 'Drive isn’t connected.') }
+    const drive = driveRef.current ?? new DriveClient(session.accessToken)
+    driveRef.current = drive
+    const failed: string[] = []
+    let trashed = 0
+    for (const id of ids) {
+      try {
+        await drive.trashFile(id)
+        trashed += 1
+      } catch (error) {
+        const detail =
+          error instanceof DriveRequestError && (error.status === 403 || error.status === 404)
+            ? 'Drive only lets this app trash files it created.'
+            : error instanceof Error
+              ? error.message
+              : 'Could not trash that file.'
+        failed.push(detail)
+      }
+    }
+    return { trashed, failed }
   }
 
   async function copySavedNote(id: string): Promise<void> {
@@ -968,6 +1106,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       tab: state.tab,
       setTab: (tab) => dispatch({ tab }),
       jobsites: state.jobsites,
+      savedNotes: state.savedNotes,
+      jobFolderId: state.jobFolderId,
       activeJobsite,
       selectionSource: state.selectionSource,
       nearby: state.nearby,
@@ -999,6 +1139,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       openJobsites: (intent) => dispatch({ overlay: 'jobsites', intent, assignIds: [] }),
       openAddJobsite: () => dispatch({ overlay: 'edit', editJobsiteId: null, editReturn: state.overlay === 'jobsites' ? 'jobsites' : null }),
       openEditJobsite: (id) => dispatch({ overlay: 'edit', editJobsiteId: id, editReturn: null }),
+      openJobFolder: (id) => dispatch({ overlay: 'job-folder', jobFolderId: id }),
       closeOverlay,
       selectJobsite,
       saveJobsite,
@@ -1031,6 +1172,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       saveNote,
       copySavedNote,
       shareSavedNote,
+      copyNoteText,
+      shareNoteText,
+      loadDriveJobNames: () => lookupDriveJobNames(),
+      listJobDriveFiles,
+      trashJobDriveFiles,
       openJobsiteDrive,
       signIn,
       signOut,

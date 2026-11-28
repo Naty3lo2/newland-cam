@@ -19,6 +19,7 @@ export function JobsScreen() {
     driveWarning,
     driveInfo,
     openJobsiteDrive,
+    openJobFolder,
   } = useApp()
   const rows = [...jobsites].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
 
@@ -72,6 +73,14 @@ export function JobsScreen() {
                     className="text-[13px] font-medium text-[var(--nc-gold)]"
                   >
                     Open in Drive
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="job-folder"
+                    onClick={() => openJobFolder(jobsite.id)}
+                    className="text-[13px] font-medium text-[var(--nc-gold)]"
+                  >
+                    Notes & files
                   </button>
                 </div>
               </li>

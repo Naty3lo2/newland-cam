@@ -80,6 +80,35 @@ export function jobNameSimilarity(a: string, b: string): number {
 export type SimilarJob = { id: string; name: string; exact: boolean }
 
 /**
+ * Names to compare against: jobs on this phone, plus Drive folder names that
+ * are not already represented by the job being edited.
+ */
+export function jobNamePool(
+  local: readonly { id: string; name: string; driveFolderName?: string | null }[],
+  driveFolderNames: readonly string[],
+  ignoreId: string | null,
+): { id: string; name: string }[] {
+  const ignored = local.find((job) => job.id === ignoreId)
+  const skip = new Set<string>()
+  if (ignored) {
+    skip.add(normalizeName(ignored.name))
+    if (ignored.driveFolderName) skip.add(normalizeName(ignored.driveFolderName))
+  }
+  const pool: { id: string; name: string }[] = []
+  for (const job of local) {
+    if (job.id === ignoreId) continue
+    pool.push({ id: job.id, name: job.name })
+  }
+  for (const name of driveFolderNames) {
+    const key = normalizeName(name)
+    if (!key || skip.has(key)) continue
+    if (pool.some((item) => normalizeName(item.name) === key)) continue
+    pool.push({ id: `drive:${key}`, name })
+  }
+  return pool
+}
+
+/**
  * Warn before saving a job whose name is the same or nearly the same as one
  * already on the phone. Exact matches should be blocked. Near matches are a warning.
  */

@@ -51,15 +51,26 @@ export function formatNoteWhen(date: Date): string {
   return `${date.getFullYear()}-${month}-${day} ${hour12}:${minutes} ${suffix}`
 }
 
-/** Minute precision, matching `20261124-0900_site-walk.txt`. */
+/** Second precision, matching `20261127-174012_site-walk.txt`. */
 export function formatNoteStamp(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, '0')
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
 }
 
 export function buildNoteFilename(stamp: string, noteSlug?: string | null): string {
   const slug = noteSlug?.trim()
   return slug ? `${stamp}_${slug}.txt` : `${stamp}_note.txt`
+}
+
+/** If `stamp_slug.txt` is taken, use `stamp_slug-2.txt`, then -3, and so on. */
+export function uniqueNoteFilename(stamp: string, noteSlug: string | null | undefined, taken: readonly string[]): string {
+  const used = new Set(taken)
+  const first = buildNoteFilename(stamp, noteSlug)
+  if (!used.has(first)) return first
+  const slug = noteSlug?.trim() || 'note'
+  let suffix = 2
+  while (used.has(`${stamp}_${slug}-${suffix}.txt`)) suffix += 1
+  return `${stamp}_${slug}-${suffix}.txt`
 }
 
 export function audioExtension(mime: string): string {

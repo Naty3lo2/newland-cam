@@ -48,6 +48,16 @@ export type UploadMeta = {
   keepBlob: boolean
 }
 
+export type SavedNote = {
+  id: string
+  jobsiteId: string
+  jobsiteName: string
+  filename: string
+  noteTypeLabel: string | null
+  text: string
+  createdAt: number
+}
+
 export type JobsiteDraft = {
   id: string | null
   name: string

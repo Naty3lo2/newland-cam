@@ -3,9 +3,9 @@ import type { GpsSource, IngestMode, Jobsite, UploadMeta } from '../types'
 import { readPhotoClock } from './exif'
 import {
   buildNoteAudioFilename,
-  buildNoteFilename,
   formatNoteStamp,
   formatNoteWhen,
+  uniqueNoteFilename,
   buildPhotoFilename,
   formatExifLocal,
   formatLocalStamp,
@@ -134,6 +134,7 @@ export async function buildNoteUpload(input: {
   batchId?: string
   noteTypeLabel?: string | null
   noteSlug?: string | null
+  takenFilenames?: readonly string[]
 }): Promise<BuiltUpload> {
   const now = input.now ?? new Date()
   const capturedAtLocal = formatExifLocal(now)
@@ -150,7 +151,7 @@ export async function buildNoteUpload(input: {
   const meta: UploadMeta = noteMeta({
     jobsite: input.jobsite,
     now,
-    filename: buildNoteFilename(formatNoteStamp(now), input.noteSlug),
+    filename: uniqueNoteFilename(formatNoteStamp(now), input.noteSlug, input.takenFilenames ?? []),
     mimeType: 'text/plain',
     hash,
     byteSize: blob.size,

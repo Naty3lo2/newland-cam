@@ -1,11 +1,12 @@
 import { LocateFixed } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { reverseGeocode } from '../lib/geocode'
 import {
   JOB_TYPES,
   buildJobName,
   currentJobMonth,
   findSimilarJob,
+  jobNamePool,
   parseJobName,
   type JobType,
 } from '../lib/jobName'
@@ -13,21 +14,39 @@ import { useApp } from '../state/useApp'
 import { Sheet } from './Sheet'
 
 export function JobsiteForm() {
-  const { editJobsite, jobsites, saveJobsite, removeJobsite, closeOverlay, uploads } = useApp()
+  const { editJobsite, jobsites, saveJobsite, removeJobsite, closeOverlay, uploads, loadDriveJobNames } = useApp()
   const parsed = editJobsite ? parseJobName(editJobsite.name) : null
   const [month, setMonth] = useState(() => parsed?.month ?? currentJobMonth(new Date()))
   const [client, setClient] = useState(parsed?.client ?? '')
   const [street, setStreet] = useState(parsed?.street ?? '')
-  const [jobType, setJobType] = useState<JobType>(parsed?.type ?? 'Remodel')
+  const [jobType, setJobType] = useState<JobType | ''>(parsed?.type ?? '')
   const [address, setAddress] = useState(editJobsite?.address ?? (parsed ? '' : ''))
   const [latitude, setLatitude] = useState<number | null>(editJobsite?.latitude ?? null)
   const [longitude, setLongitude] = useState<number | null>(editJobsite?.longitude ?? null)
   const [pinning, setPinning] = useState(false)
   const [pinError, setPinError] = useState('')
   const [similarName, setSimilarName] = useState<string | null>(null)
+  const [blockedName, setBlockedName] = useState<string | null>(null)
+  const [driveNames, setDriveNames] = useState<string[] | null>(null)
+  const [driveNote, setDriveNote] = useState('')
 
-  const built = client.trim() && street.trim() ? buildJobName({ month, client, street, type: jobType }) : ''
+  const built =
+    client.trim() && street.trim() && jobType ? buildJobName({ month, client, street, type: jobType }) : ''
   const legacyName = editJobsite && !parsed ? editJobsite.name : ''
+  const builderTouched = Boolean(client.trim() || street.trim() || jobType)
+  const canSave = Boolean(built) || Boolean(legacyName && !builderTouched)
+
+  useEffect(() => {
+    let cancel = false
+    void loadDriveJobNames().then((result) => {
+      if (cancel) return
+      if (result.ok) setDriveNames(result.names)
+      else setDriveNote(result.reason)
+    })
+    return () => {
+      cancel = true
+    }
+  }, [loadDriveJobNames])
 
   function pinHere() {
     if (!navigator.geolocation) {
@@ -55,14 +74,29 @@ export function JobsiteForm() {
     )
   }
 
-  function save(force: boolean) {
+  async function save(force: boolean) {
     const name = built || legacyName
-    if (!name.trim()) return
+    if (!name.trim() || !canSave) return
+    let names = driveNames
+    const fresh = await loadDriveJobNames()
+    if (fresh.ok) {
+      names = fresh.names
+      setDriveNames(fresh.names)
+      setDriveNote('')
+    } else if (names == null) {
+      setDriveNote(fresh.reason)
+    }
     if (built) {
-      const similar = findSimilarJob(built, jobsites, editJobsite?.id ?? null)
-      if (similar?.exact) return
+      const pool = jobNamePool(jobsites, names ?? [], editJobsite?.id ?? null)
+      const similar = findSimilarJob(built, pool, editJobsite?.id ?? null)
+      if (similar?.exact) {
+        setBlockedName(similar.name)
+        setSimilarName(null)
+        return
+      }
       if (similar && !force) {
         setSimilarName(similar.name)
+        setBlockedName(null)
         return
       }
     }
@@ -74,8 +108,6 @@ export function JobsiteForm() {
       longitude,
     })
   }
-
-  const exact = built ? findSimilarJob(built, jobsites, editJobsite?.id ?? null) : null
   const canRemove =
     editJobsite != null &&
     !editJobsite.driveFolderId &&
@@ -92,8 +124,8 @@ export function JobsiteForm() {
         <button
           type="button"
           data-testid="save-jobsite"
-          disabled={!built && !legacyName}
-          onClick={() => save(Boolean(similarName))}
+          disabled={!canSave || Boolean(blockedName)}
+          onClick={() => void save(Boolean(similarName))}
           className="pressable min-h-12 w-full rounded-2xl bg-[var(--nc-gold)] text-[16px] font-semibold text-[var(--nc-gold-ink)] disabled:opacity-50"
         >
           {similarName ? 'Save anyway' : 'Save jobsite'}
@@ -111,6 +143,7 @@ export function JobsiteForm() {
         onChange={(event) => {
           setMonth(event.target.value)
           setSimilarName(null)
+          setBlockedName(null)
         }}
         className="mt-1.5 w-full rounded-xl border border-[var(--nc-line)] bg-[var(--nc-card)] px-3 py-3 text-[var(--nc-text)] outline-none focus:border-[var(--nc-gold)]"
       />
@@ -124,6 +157,7 @@ export function JobsiteForm() {
         onChange={(event) => {
           setClient(event.target.value)
           setSimilarName(null)
+          setBlockedName(null)
         }}
         autoComplete="off"
         autoCapitalize="words"
@@ -140,6 +174,7 @@ export function JobsiteForm() {
         onChange={(event) => {
           setStreet(event.target.value)
           setSimilarName(null)
+          setBlockedName(null)
         }}
         autoComplete="street-address"
         placeholder="616 Sunset Dr"
@@ -154,11 +189,13 @@ export function JobsiteForm() {
         value={jobType}
         onChange={(event) => {
           const next = event.target.value
-          if (JOB_TYPES.includes(next as JobType)) setJobType(next as JobType)
+          setJobType(next && JOB_TYPES.includes(next as JobType) ? (next as JobType) : '')
           setSimilarName(null)
+          setBlockedName(null)
         }}
         className="mt-1.5 w-full rounded-xl border border-[var(--nc-line)] bg-[var(--nc-card)] px-3 py-3 text-[var(--nc-text)] outline-none focus:border-[var(--nc-gold)]"
       >
+        <option value="">Pick type</option>
         {JOB_TYPES.map((type) => (
           <option key={type} value={type}>
             {type}
@@ -173,9 +210,14 @@ export function JobsiteForm() {
           Current name stays “{legacyName}” until the fields above are filled in.
         </p>
       )}
-      {exact?.exact && (
+      {driveNote && (
+        <p className="mt-3 text-[13px] leading-snug text-[var(--nc-muted)]" data-testid="drive-name-check">
+          {driveNote}
+        </p>
+      )}
+      {blockedName && (
         <p className="mt-3 text-[13px] leading-snug text-[var(--nc-danger)]" data-testid="jobsite-exact">
-          {exact.name} is already on this phone.
+          {blockedName} is already a job on this phone or a folder in Drive.
         </p>
       )}
       {similarName && (

@@ -4,6 +4,7 @@ import { CameraHome } from './components/CameraHome'
 import { CaptureSession } from './components/CaptureSession'
 import { DumpReview } from './components/DumpReview'
 import { JobsScreen } from './components/JobsScreen'
+import { JobFolderSheet } from './components/JobFolderSheet'
 import { JobsiteForm } from './components/JobsiteForm'
 import { JobsiteSheet } from './components/JobsiteSheet'
 import { TabBar } from './components/TabBar'
@@ -66,6 +67,7 @@ function Shell() {
         {api.overlay === 'capture' && <CaptureSession />}
         {api.overlay === 'dump' && <DumpReview />}
         {api.overlay === 'voice' && <VoiceSheet />}
+        {api.overlay === 'job-folder' && <JobFolderSheet />}
         {api.toast && (
           <div
             role="status"

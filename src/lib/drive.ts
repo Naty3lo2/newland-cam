@@ -15,6 +15,13 @@ const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files'
 
 export type DriveFolder = { id: string; name: string; trashed?: boolean; mimeType?: string }
 
+export type DriveListedFile = {
+  id: string
+  name: string
+  mimeType: string
+  folderName: string
+}
+
 type DriveFile = DriveFolder & { parents?: string[]; appProperties?: Record<string, string> }
 
 export class DriveClient {
@@ -195,6 +202,47 @@ export class DriveClient {
       }
     }
     return { folders: await this.listChildFolders(jobs.id), warning: picked.warning, info: null }
+  }
+
+  /** Files sitting in a job folder and one level of subfolders (tags, Jobsite Notes). */
+  async listJobFiles(jobsiteFolderId: string): Promise<DriveListedFile[]> {
+    const children = await this.listFiles(
+      ['trashed=false', `'${escapeDriveQuery(jobsiteFolderId)}' in parents`].join(' and '),
+    )
+    const listed: DriveListedFile[] = []
+    for (const child of children) {
+      if (child.mimeType === FOLDER_MIME) {
+        const nested = await this.listFiles(
+          ['trashed=false', `'${escapeDriveQuery(child.id)}' in parents`].join(' and '),
+        )
+        for (const file of nested) {
+          if (file.mimeType === FOLDER_MIME) continue
+          listed.push({
+            id: file.id,
+            name: file.name,
+            mimeType: file.mimeType || 'application/octet-stream',
+            folderName: child.name,
+          })
+        }
+        continue
+      }
+      listed.push({
+        id: child.id,
+        name: child.name,
+        mimeType: child.mimeType || 'application/octet-stream',
+        folderName: '',
+      })
+    }
+    return listed.sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  /** Move a file to Drive trash. Does not permanently delete it. */
+  async trashFile(id: string): Promise<void> {
+    await this.requestJson(`${FILES}/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id,trashed`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trashed: true }),
+    })
   }
 
   async ensureRoot(savedRootId: string | null): Promise<string> {

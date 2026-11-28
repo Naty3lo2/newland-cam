@@ -1,12 +1,13 @@
 import { createContext, useContext } from 'react'
 import type { ConnectionBanner } from '../lib/connection'
 import type { NoteTypeSlug } from '../lib/jobName'
-import type { Jobsite, JobsiteDraft, UploadMeta } from '../types'
+import type { DriveListedFile } from '../lib/drive'
+import type { Jobsite, JobsiteDraft, SavedNote, UploadMeta } from '../types'
 import type { Tag } from '../config/brand'
 
 export type TabId = 'camera' | 'jobs' | 'uploads'
 export type Intent = 'take' | 'dump' | 'voice'
-export type Overlay = null | 'jobsites' | 'edit' | 'capture' | 'dump' | 'voice'
+export type Overlay = null | 'jobsites' | 'edit' | 'capture' | 'dump' | 'voice' | 'job-folder'
 
 export type GeoState =
   | { status: 'idle' | 'locating' | 'denied' | 'unavailable' }
@@ -25,6 +26,8 @@ export type AppApi = {
   tab: TabId
   setTab: (tab: TabId) => void
   jobsites: Jobsite[]
+  savedNotes: SavedNote[]
+  jobFolderId: string | null
   activeJobsite: Jobsite | null
   selectionSource: 'manual' | 'gps' | null
   nearby: NearbySite | null
@@ -51,6 +54,7 @@ export type AppApi = {
   openJobsites: (intent: Intent | null) => void
   openAddJobsite: () => void
   openEditJobsite: (id: string) => void
+  openJobFolder: (id: string) => void
   closeOverlay: () => void
   selectJobsite: (id: string) => void
   saveJobsite: (draft: JobsiteDraft) => void
@@ -75,6 +79,11 @@ export type AppApi = {
   ) => Promise<boolean>
   copySavedNote: (id: string) => Promise<void>
   shareSavedNote: (id: string) => Promise<void>
+  copyNoteText: (text: string) => Promise<void>
+  shareNoteText: (title: string, text: string) => Promise<void>
+  loadDriveJobNames: () => Promise<{ ok: true; names: string[] } | { ok: false; reason: string }>
+  listJobDriveFiles: (jobsiteId: string) => Promise<{ ok: true; files: DriveListedFile[] } | { ok: false; message: string }>
+  trashJobDriveFiles: (ids: string[]) => Promise<{ trashed: number; failed: string[] }>
   openJobsiteDrive: (id: string) => Promise<void>
   signIn: (prompt?: 'select_account' | 'consent') => Promise<void>
   signOut: () => void
