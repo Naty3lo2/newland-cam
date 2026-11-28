@@ -13,6 +13,7 @@ import {
   VOICE_AUTOSAVE_MS,
   VOICE_CHUNK_MS,
   VOICE_MIC_START_MS,
+  VOICE_PROACTIVE_RESTART_MS,
   VOICE_TEARDOWN_TIMEOUT_MS,
   captureStatusLabel,
   assembleSegments,
@@ -47,9 +48,10 @@ type Recognition = {
     | ((event: { resultIndex: number; results: ArrayLike<{ 0?: { transcript: string }; isFinal: boolean }> }) => void)
     | null
   onerror: ((event: { error?: string }) => void) | null
-  onend: (() => void) | null
   onstart: (() => void) | null
   onaudiostart: (() => void) | null
+  onsoundstart: (() => void) | null
+  onend: (() => void) | null
   start: () => void
   stop: () => void
   abort?: () => void
@@ -100,6 +102,7 @@ export function VoiceSheet() {
   const finalChunkWait = useRef<(() => void) | null>(null)
   const restartTimerRef = useRef(0)
   const micWatchRef = useRef(0)
+  const proactiveRef = useRef(0)
   const sawLiveRef = useRef(false)
 
   function clearRestartTimer() {
@@ -107,6 +110,8 @@ export function VoiceSheet() {
     restartTimerRef.current = 0
     window.clearTimeout(micWatchRef.current)
     micWatchRef.current = 0
+    window.clearTimeout(proactiveRef.current)
+    proactiveRef.current = 0
   }
 
   function dispatchVoice(event: VoiceEvent) {
@@ -193,20 +198,41 @@ export function VoiceSheet() {
       }
     }
     const recognition = new Ctor()
+    const startedAt = Date.now()
+    let engineAt: number | null = null
     let ended = false
     sawLiveRef.current = false
     const markLive = () => {
-      if (ended) return
+      if (ended || recognitionRef.current?.obj !== recognition) return
+      if (stateRef.current.listenId !== listenId || stateRef.current.phase !== 'recording') return
+      if (stateRef.current.recognizerStatus === 'running') return
       sawLiveRef.current = true
-      if (recognitionRef.current?.obj !== recognition || stateRef.current.listenId !== listenId) return
-      if (stateRef.current.phase !== 'recording' || stateRef.current.recognizerStatus === 'running') return
-      dispatchVoice({ type: 'speech-started', now: Date.now(), listenId })
+      const now = Date.now()
+      dispatchVoice({
+        type: 'speech-started',
+        now,
+        listenId,
+        latencyMs: now - startedAt,
+        engineMs: engineAt == null ? null : engineAt - startedAt,
+      })
+      window.clearTimeout(proactiveRef.current)
+      proactiveRef.current = window.setTimeout(() => {
+        if (ended || recognitionRef.current?.obj !== recognition || epochRef.current !== epoch) return
+        try {
+          recognition.stop()
+        } catch {
+          /* onend restarts */
+        }
+      }, VOICE_PROACTIVE_RESTART_MS)
     }
     recognition.lang = brand.speechLang
     recognition.continuous = true
     recognition.interimResults = true
-    recognition.onstart = markLive
-    recognition.onaudiostart = markLive
+    recognition.onstart = () => {
+      engineAt = Date.now()
+    }
+    recognition.onaudiostart = () => markLive()
+    recognition.onsoundstart = () => markLive()
     const stillThisSession = () =>
       epochRef.current === epoch &&
       recognitionRef.current?.obj === recognition &&
@@ -224,23 +250,40 @@ export function VoiceSheet() {
       }
       dispatchVoice({ type: 'result', text: finalText, interim: interimText, listenId })
     }
+    const restartAfterEnd = () => {
+      if (ended) return
+      ended = true
+      window.clearTimeout(proactiveRef.current)
+      if (recognitionRef.current?.obj !== recognition || stateRef.current.listenId !== listenId) return
+      recognitionRef.current = null
+      dispatchVoice({ type: 'speech-end', now: Date.now(), listenId })
+      if (
+        epochRef.current !== epoch ||
+        stateRef.current.phase !== 'recording' ||
+        stateRef.current.transcriptStalled ||
+        stateRef.current.listenId !== listenId
+      ) {
+        return
+      }
+      let restarted = false
+      for (let attempt = 0; attempt < 3 && !restarted && stateRef.current.phase === 'recording'; attempt += 1) {
+        restarted = startSpeech(stateRef.current.speechGeneration, epoch, stateRef.current.listenId)
+        if (!restarted) {
+          dispatchVoice({ type: 'mic-timeout', now: Date.now(), listenId: stateRef.current.listenId })
+        }
+      }
+      if (restarted) watchForMic(stateRef.current.listenId, epoch)
+      else releaseEngines()
+    }
     recognition.onerror = (event) => {
       if (recognitionRef.current?.obj !== recognition || stateRef.current.listenId !== listenId) return
       dispatchVoice({ type: 'speech-error', error: event.error ?? '', now: Date.now(), listenId })
       window.setTimeout(() => {
-        if (ended || !stillThisSession()) return
-        ended = true
-        recognitionRef.current = null
-        dispatchVoice({ type: 'speech-end', now: Date.now(), listenId })
+        if (ended || recognitionRef.current?.obj !== recognition) return
+        restartAfterEnd()
       }, 1_000)
     }
-    recognition.onend = () => {
-      if (ended) return
-      ended = true
-      if (recognitionRef.current?.obj !== recognition || stateRef.current.listenId !== listenId) return
-      recognitionRef.current = null
-      dispatchVoice({ type: 'speech-end', now: Date.now(), listenId })
-    }
+    recognition.onend = () => restartAfterEnd()
     recognitionRef.current = { gen, listenId, obj: recognition }
     try {
       recognition.start()
@@ -387,7 +430,7 @@ export function VoiceSheet() {
       micWatchRef.current = 0
       if (epochRef.current !== epoch || stateRef.current.listenId !== listenId) return
       if (stateRef.current.recognizerStatus === 'running' || stateRef.current.phase !== 'recording') return
-      if (stateRef.current.micRetries >= 1) {
+      if (stateRef.current.micRetries >= 3) {
         dispatchVoice({ type: 'mic-timeout', now: Date.now(), listenId })
         releaseEngines()
         return
@@ -462,6 +505,7 @@ export function VoiceSheet() {
 
   useEffect(() => {
     if (state.phase !== 'recording' || state.transcriptStalled) return
+    if (voiceCaptureMode(recognitionCtor() != null) === 'speech') return
     if (recognitionRef.current?.listenId === state.listenId) return
     const epoch = epochRef.current
     const delay = restartDelayMs(state.speechStartFailures)
@@ -741,6 +785,8 @@ export function VoiceSheet() {
                 restarts: state.restartCount,
                 lastError: state.lastSpeechError,
                 recorder: state.phase === 'recording' ? recorderStatus : 'off',
+                engineMs: state.lastEngineMs,
+                audioMs: state.lastAudioLatencyMs,
               })}
             </p>
           )}

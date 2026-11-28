@@ -46,14 +46,25 @@ export function restartDelayMs(consecutiveFailures: number): number {
   return steps[Math.min(consecutiveFailures - 1, steps.length - 1)] ?? 5_000
 }
 
+export const VOICE_PROACTIVE_RESTART_MS = 45_000
+
+/** iOS often cuts a recognition session off near 60s. Stop just before that so onend can restart while the mic is still ours. */
+export function shouldProactiveRestart(msSinceAudioStart: number): boolean {
+  return msSinceAudioStart >= VOICE_PROACTIVE_RESTART_MS
+}
+
 export function voiceDebugLine(input: {
   build: string
   recognizer: string
   restarts: number
   lastError: string | null
   recorder: string
+  engineMs?: number | null
+  audioMs?: number | null
 }): string {
-  return `build ${input.build} · recognizer ${input.recognizer} · restarts ${input.restarts} · last ${input.lastError || 'none'} · recorder ${input.recorder}`
+  const engine = input.engineMs == null ? '…' : `${input.engineMs}ms`
+  const audio = input.audioMs == null ? '…' : `${input.audioMs}ms`
+  return `build ${input.build} · recognizer ${input.recognizer} · restarts ${input.restarts} · last ${input.lastError || 'none'} · recorder ${input.recorder} · engine ${engine} · audio ${audio}`
 }
 
 /** A Resume or Start tap may call recognition.start() immediately, even after a lockout. */
@@ -122,6 +133,8 @@ export type VoiceState = {
   listenId: number
   /** How many times this tap has been retried because the mic never opened. */
   micRetries: number
+  lastEngineMs: number | null
+  lastAudioLatencyMs: number | null
 }
 
 export type VoiceEvent =
@@ -132,7 +145,7 @@ export type VoiceEvent =
   | { type: 'reset' }
   | { type: 'edit'; text: string }
   | { type: 'result'; text: string; interim?: string; listenId?: number }
-  | { type: 'speech-started'; now: number; listenId?: number }
+  | { type: 'speech-started'; now: number; listenId?: number; latencyMs?: number; engineMs?: number | null }
   | { type: 'mic-timeout'; now: number; listenId?: number }
   | { type: 'speech-end'; now: number; listenId?: number }
   | { type: 'speech-error'; error: string; now: number; listenId?: number }
@@ -181,6 +194,8 @@ export function initialVoiceState(): VoiceState {
     recognizerStatus: 'off',
     listenId: 0,
     micRetries: 0,
+    lastEngineMs: null,
+    lastAudioLatencyMs: null,
   }
 }
 
@@ -373,12 +388,14 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         recognizerStatus: 'running',
         lastSpeechError: null,
         micRetries: 0,
+        lastEngineMs: event.engineMs === undefined ? state.lastEngineMs : event.engineMs,
+        lastAudioLatencyMs: event.latencyMs ?? state.lastAudioLatencyMs,
       }
     }
     case 'mic-timeout': {
       if (ignoredListen(state, event.listenId)) return state
       if (state.phase !== 'recording' || state.recognizerStatus === 'running') return state
-      if (state.micRetries >= 1) {
+      if (state.micRetries >= 3) {
         return {
           ...state,
           phase: 'interrupted',
@@ -392,7 +409,7 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
       }
       return {
         ...state,
-        micRetries: 1,
+        micRetries: state.micRetries + 1,
         recognizerStatus: 'starting',
         speechGeneration: state.speechGeneration + 1,
       }

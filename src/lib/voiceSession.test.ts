@@ -10,6 +10,7 @@ import {
   assembleSegments,
   displayTranscript,
   finalTranscript,
+  shouldProactiveRestart,
   showListening,
   elapsedActiveMs,
   formatRecordedTime,
@@ -270,19 +271,33 @@ describe('voice recognition restart', () => {
     expect(elapsedActiveMs(state, 4_000)).toBe(3_000)
   })
 
-  it('retries a mic that never opens once, then asks for Resume', () => {
+  it('retries a mic that never opens three times, then asks for Resume', () => {
     let state = start(0)
-    state = reduceVoice(state, { type: 'mic-timeout', now: VOICE_MIC_START_MS, listenId: state.listenId })
-    expect(state.phase).toBe('recording')
-    expect(state.micRetries).toBe(1)
-    expect(captureStatusLabel(state)).toBe('Starting mic…')
-    expect(elapsedActiveMs(state, 9_000)).toBe(0)
-    state = reduceVoice(state, { type: 'mic-timeout', now: VOICE_MIC_START_MS * 2, listenId: state.listenId })
+    for (let retry = 1; retry <= 3; retry += 1) {
+      state = reduceVoice(state, { type: 'mic-timeout', now: VOICE_MIC_START_MS * retry, listenId: state.listenId })
+      expect(state.phase).toBe('recording')
+      expect(state.micRetries).toBe(retry)
+      expect(captureStatusLabel(state)).toBe('Starting mic…')
+      expect(elapsedActiveMs(state, 20_000)).toBe(0)
+    }
+    state = reduceVoice(state, { type: 'mic-timeout', now: VOICE_MIC_START_MS * 4, listenId: state.listenId })
     expect(state.phase).toBe('interrupted')
     expect(state.alert).toBe(true)
     expect(state.recognizerStatus).toBe('stopped')
     expect(state.interruptedReason).toMatch(/Resume recording/)
     expect(captureStatusLabel(state)).toBe('Stopped')
+  })
+
+  it('freezes Listening on every recognition end until the next audiostart', () => {
+    let state = live(start(0), 0)
+    state = reduceVoice(state, { type: 'result', text: 'hello', listenId: state.listenId })
+    expect(captureStatusLabel(state)).toBe('Listening…')
+    state = reduceVoice(state, { type: 'speech-end', now: 60_000, listenId: state.listenId })
+    expect(captureStatusLabel(state)).toBe('Starting mic…')
+    expect(elapsedActiveMs(state, 84_000)).toBe(60_000)
+    state = live(state, 84_000)
+    expect(captureStatusLabel(state)).toBe('Listening…')
+    expect(elapsedActiveMs(state, 90_000)).toBe(66_000)
   })
 
   it('pause and stop win over a restart that is still in flight', () => {
@@ -307,6 +322,8 @@ describe('voice recognition restart', () => {
     expect(restartDelayMs(0)).toBeLessThan(restartDelayMs(1))
     expect(restartDelayMs(1)).toBeLessThan(restartDelayMs(4))
     expect(restartDelayMs(20)).toBe(5_000)
+    expect(shouldProactiveRestart(44_000)).toBe(false)
+    expect(shouldProactiveRestart(45_000)).toBe(true)
     expect(voiceCaptureMode(true)).toBe('speech')
     expect(voiceCaptureMode(false)).toBe('audio')
   })
@@ -384,13 +401,17 @@ describe('voice interruptions', () => {
   it('formats the hidden on-device debug line', () => {
     expect(
       voiceDebugLine({
-        build: '64bf91a',
+        build: '524fe3b',
         recognizer: 'running',
         restarts: 4,
         lastError: 'audio-capture',
         recorder: 'off',
+        engineMs: 40,
+        audioMs: 24000,
       }),
-    ).toBe('build 64bf91a · recognizer running · restarts 4 · last audio-capture · recorder off')
+    ).toBe(
+      'build 524fe3b · recognizer running · restarts 4 · last audio-capture · recorder off · engine 40ms · audio 24000ms',
+    )
   })
 
   it('alerts when the microphone cannot be opened again', () => {
