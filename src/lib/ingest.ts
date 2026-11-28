@@ -4,6 +4,7 @@ import { readPhotoClock } from './exif'
 import {
   buildNoteAudioFilename,
   buildNoteFilename,
+  formatNoteStamp,
   buildPhotoFilename,
   formatExifLocal,
   formatLocalStamp,
@@ -130,6 +131,8 @@ export async function buildNoteUpload(input: {
   now?: Date
   audioFilenames?: readonly string[]
   batchId?: string
+  noteTypeLabel?: string | null
+  noteSlug?: string | null
 }): Promise<BuiltUpload> {
   const now = input.now ?? new Date()
   const capturedAtLocal = formatExifLocal(now)
@@ -138,13 +141,14 @@ export async function buildNoteUpload(input: {
     capturedAtLocal,
     text: input.text,
     audioFilenames: input.audioFilenames,
+    noteTypeLabel: input.noteTypeLabel,
   })
   const blob = new Blob([body], { type: 'text/plain' })
   const hash = await sha256Hex(blob)
   const meta: UploadMeta = noteMeta({
     jobsite: input.jobsite,
     now,
-    filename: buildNoteFilename(formatLocalStamp(now)),
+    filename: buildNoteFilename(formatNoteStamp(now), input.noteSlug),
     mimeType: 'text/plain',
     hash,
     byteSize: blob.size,

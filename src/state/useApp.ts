@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { ConnectionBanner } from '../lib/connection'
+import type { NoteTypeSlug } from '../lib/jobName'
 import type { Jobsite, JobsiteDraft, UploadMeta } from '../types'
 import type { Tag } from '../config/brand'
 
@@ -67,7 +68,14 @@ export type AppApi = {
   retryFailed: () => Promise<void>
   clearFinished: () => Promise<void>
   openVoice: () => void
-  saveNote: (text: string, attachments?: readonly NoteAttachment[]) => Promise<boolean>
+  saveNote: (
+    text: string,
+    attachments?: readonly NoteAttachment[],
+    noteType?: { slug: NoteTypeSlug; label: string } | null,
+  ) => Promise<boolean>
+  copySavedNote: (id: string) => Promise<void>
+  shareSavedNote: (id: string) => Promise<void>
+  openJobsiteDrive: (id: string) => Promise<void>
   signIn: (prompt?: 'select_account' | 'consent') => Promise<void>
   signOut: () => void
   syncDrive: () => Promise<void>

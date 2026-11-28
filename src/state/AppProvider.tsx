@@ -255,15 +255,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
             },
           )
           if (drive.warning.current) dispatch({ driveWarning: drive.warning.current })
+          const keepText = claimed.kind === 'note' && claimed.mimeType.startsWith('text/')
           const settled: UploadMeta = {
             ...claimed,
             status: result.duplicate ? 'duplicate' : 'done',
             progress: 1,
             driveFileId: result.driveFileId || null,
             error: null,
-            keepBlob: false,
+            keepBlob: keepText,
           }
-          await deleteBlob(claimed.id)
+          if (!keepText) await deleteBlob(claimed.id)
           await putUpload(settled)
           replaceUpload(settled)
         } catch (error) {
@@ -479,7 +480,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (intent === 'dump') openDumpPicker()
   }
 
-  function saveJobsite(draft: JobsiteDraft): void {
+  async function saveJobsite(draft: JobsiteDraft): Promise<void> {
     const name = cleanFolderName(draft.name)
     if (!name) {
       dispatch({ toast: 'Give the jobsite a name.' })
@@ -496,6 +497,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const existing = draft.id ? current.jobsites.find((jobsite) => jobsite.id === draft.id) : undefined
     const id = existing?.id ?? crypto.randomUUID()
     const now = Date.now()
+    let driveFolderName = existing?.driveFolderName ?? null
+    let driveWebViewLink = existing?.driveWebViewLink ?? null
+    let renameWarning: string | null = null
+    const renamed = Boolean(existing?.driveFolderId) && normalizeName(existing?.name ?? '') !== normalizeName(name)
+    if (renamed && existing?.driveFolderId) {
+      const session = loadSession()
+      const previousLabel = existing.driveFolderName || existing.name
+      if (!session) {
+        renameWarning = `Saved on this phone as “${name}”. Drive still calls the folder “${previousLabel}” because Google isn’t connected.`
+      } else {
+        try {
+          const drive = driveRef.current ?? new DriveClient(session.accessToken)
+          driveRef.current = drive
+          driveFolderName = await drive.renameFolder(existing.driveFolderId, name)
+          driveWebViewLink = (await drive.folderWebLink(existing.driveFolderId)) ?? driveWebViewLink
+        } catch (error) {
+          renameWarning = `Saved on this phone as “${name}”, but Drive could not rename “${previousLabel}”. ${
+            error instanceof Error ? error.message : 'Try again when you are online.'
+          }`
+        }
+      }
+    }
     const jobsite: Jobsite = {
       id,
       name,
@@ -503,11 +526,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       latitude: draft.latitude,
       longitude: draft.longitude,
       driveFolderId: existing?.driveFolderId ?? null,
-      driveFolderName: existing?.driveFolderName ?? null,
+      driveFolderName,
+      driveWebViewLink,
       createdAt: existing?.createdAt ?? now,
       lastUsedAt: now,
     }
     void putJobsite(jobsite)
+    if (renameWarning) {
+      dispatch({ toast: renameWarning })
+    } else if (renamed) {
+      dispatch({ toast: `Drive folder renamed to ${driveFolderName || name}.` })
+    }
     rememberSelection(id, 'manual')
     if (current.assignIds.length > 0 && !existing) {
       void updatePhotos(current.assignIds, { jobsiteId: id })
@@ -744,7 +773,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     dispatch((snapshot) => ({ uploads: snapshot.uploads.filter((item) => !ids.has(item.id)) }))
   }
 
-  async function saveNote(text: string, attachments: readonly NoteAttachment[] = []): Promise<boolean> {
+  async function saveNote(
+    text: string,
+    attachments: readonly NoteAttachment[] = [],
+    noteType?: { slug: string; label: string } | null,
+  ): Promise<boolean> {
     const files = attachments.filter((item) => item.blob.size > 0)
     const trimmed = text.trim()
     if (!trimmed && files.length === 0) {
@@ -768,6 +801,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       now,
       audioFilenames,
       batchId,
+      noteTypeLabel: noteType?.label ?? null,
+      noteSlug: noteType?.slug ?? null,
     })
     const audioBuilt = await Promise.all(
       files.map((file, index) =>
@@ -856,6 +891,74 @@ export function AppProvider({ children }: { children: ReactNode }) {
     dispatch({ overlay: null, intent: null, assignIds: [], editJobsiteId: null })
   }
 
+  async function copySavedNote(id: string): Promise<void> {
+    const item = stateRef.current.uploads.find((row) => row.id === id)
+    if (!item || item.kind !== 'note' || item.mimeType.startsWith('audio/')) return
+    const blob = await getBlob(id)
+    if (!blob) {
+      dispatch({ toast: 'That note is no longer stored on this phone.' })
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(await blob.text())
+      dispatch({ toast: 'Note copied.' })
+    } catch {
+      dispatch({ toast: 'Could not copy. Try Share, or copy the text from Drive.' })
+    }
+  }
+
+  async function shareSavedNote(id: string): Promise<void> {
+    const item = stateRef.current.uploads.find((row) => row.id === id)
+    if (!item || item.kind !== 'note' || item.mimeType.startsWith('audio/')) return
+    const blob = await getBlob(id)
+    if (!blob) {
+      dispatch({ toast: 'That note is no longer stored on this phone.' })
+      return
+    }
+    const text = await blob.text()
+    if (typeof navigator.share !== 'function') {
+      dispatch({ toast: 'Sharing is not available in this browser. Use Copy.' })
+      return
+    }
+    try {
+      await navigator.share({ title: item.filename, text })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      dispatch({ toast: 'Could not open the share sheet.' })
+    }
+  }
+
+  async function openJobsiteDrive(id: string): Promise<void> {
+    const jobsite = stateRef.current.jobsites.find((item) => item.id === id)
+    if (!jobsite?.driveFolderId) {
+      dispatch({ toast: 'This job is not in Drive yet. The folder appears after the first photo or note uploads.' })
+      return
+    }
+    const fallback = `https://drive.google.com/drive/folders/${jobsite.driveFolderId}`
+    let url = jobsite.driveWebViewLink || ''
+    if (!url) {
+      const session = loadSession()
+      if (session) {
+        try {
+          const drive = driveRef.current ?? new DriveClient(session.accessToken)
+          driveRef.current = drive
+          url = (await drive.folderWebLink(jobsite.driveFolderId)) || ''
+          if (url) {
+            const updated: Jobsite = { ...jobsite, driveWebViewLink: url }
+            await putJobsite(updated)
+            dispatch((current) => ({
+              jobsites: current.jobsites.map((item) => (item.id === id ? updated : item)),
+            }))
+          }
+        } catch {
+          url = ''
+        }
+      }
+    }
+    window.open(url || fallback, '_blank', 'noopener,noreferrer')
+    if (!url) dispatch({ toast: 'Opened the folder address. Connect Google Drive if the page asks you to sign in.' })
+  }
+
   const activeJobsite = state.jobsites.find((jobsite) => jobsite.id === state.activeJobsiteId) ?? null
   const editJobsite = state.jobsites.find((jobsite) => jobsite.id === state.editJobsiteId) ?? null
   const connection = connectionBanner(state.auth.status)
@@ -926,6 +1029,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         dispatch({ overlay: 'voice', intent: null })
       },
       saveNote,
+      copySavedNote,
+      shareSavedNote,
+      openJobsiteDrive,
       signIn,
       signOut,
       syncDrive: () => syncRef.current(),

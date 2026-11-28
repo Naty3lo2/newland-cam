@@ -41,8 +41,15 @@ export function buildPhotoFilename(stamp: string, hash: string, name: string, mi
   return `${stamp}_${hash.slice(0, 8)}.${extensionFor(name, mime)}`
 }
 
-export function buildNoteFilename(stamp: string): string {
-  return `${stamp}_note.txt`
+/** Minute precision, matching `20261124-0900_site-walk.txt`. */
+export function formatNoteStamp(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`
+}
+
+export function buildNoteFilename(stamp: string, noteSlug?: string | null): string {
+  const slug = noteSlug?.trim()
+  return slug ? `${stamp}_${slug}.txt` : `${stamp}_note.txt`
 }
 
 export function audioExtension(mime: string): string {

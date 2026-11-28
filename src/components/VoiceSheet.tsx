@@ -15,8 +15,11 @@ import {
   VOICE_MIC_RETRY_MS,
   VOICE_MIC_START_MS,
   VOICE_PROACTIVE_RESTART_MS,
+  VOICE_SOFT_PAUSE_MS,
   VOICE_TEARDOWN_TIMEOUT_MS,
+  canSoftUnmute,
   captureStatusLabel,
+  softPauseExpired,
   assembleSegments,
   displayTranscript,
   finalTranscript,
@@ -28,6 +31,7 @@ import {
   reduceVoice,
   restartDelayMs,
   settleTeardown,
+  transcriptAfter,
   voiceCaptureMode,
   voiceChunkKey,
   voiceDebugLine,
@@ -37,6 +41,7 @@ import {
   type VoiceEvent,
   type VoiceState,
 } from '../lib/voiceSession'
+import { NOTE_TYPES, type NoteTypeSlug } from '../lib/jobName'
 import { appBuild } from '../buildId'
 import { useApp } from '../state/useApp'
 import { Sheet } from './Sheet'
@@ -60,6 +65,15 @@ type Recognition = {
   start: () => void
   stop: () => void
   abort?: () => void
+}
+
+type HeldRecognition = {
+  gen: number
+  listenId: number
+  obj: Recognition
+  kill: () => void
+  ended: boolean
+  predecessor: HeldRecognition | null
 }
 
 function recognitionCtor(): (new () => Recognition) | null {
@@ -97,7 +111,7 @@ export function VoiceSheet() {
   const chunkCountRef = useRef(0)
   const chunksRef = useRef<VoiceChunk[]>([])
   const mimeRef = useRef('')
-  const recognitionRef = useRef<{ gen: number; listenId: number; obj: Recognition; kill: () => void } | null>(null)
+  const recognitionRef = useRef<HeldRecognition | null>(null)
   const recorderRef = useRef<{ gen: number; obj: MediaRecorder; pump: number } | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const alerted = useRef(false)
@@ -110,12 +124,19 @@ export function VoiceSheet() {
   const proactiveRef = useRef(0)
   const resumeTapAtRef = useRef<number | null>(null)
   const sawLiveRef = useRef(false)
+  const handoffLockRef = useRef(false)
+  const mutedThroughRef = useRef('')
+  const [noteType, setNoteType] = useState<NoteTypeSlug>('site-walk')
 
-  function clearRestartTimer() {
+  function clearRetryTimers() {
     window.clearTimeout(restartTimerRef.current)
     restartTimerRef.current = 0
     window.clearTimeout(micWatchRef.current)
     micWatchRef.current = 0
+  }
+
+  function clearRestartTimer() {
+    clearRetryTimers()
     window.clearTimeout(proactiveRef.current)
     proactiveRef.current = 0
   }
@@ -192,14 +213,17 @@ export function VoiceSheet() {
     return persistChain.current
   }
 
-  function startSpeech(gen: number, epoch: number, listenId: number): boolean {
+  function startSpeech(gen: number, epoch: number, listenId: number, preservePrevious = false): boolean {
     if (epochRef.current !== epoch) return false
     const Ctor = recognitionCtor()
     if (!Ctor) return false
-    if (recognitionRef.current?.gen === gen && recognitionRef.current.listenId === listenId) return true
+    mutedThroughRef.current = ''
     const previous = recognitionRef.current
-    recognitionRef.current = null
-    if (previous) previous.kill()
+    if (!preservePrevious && previous?.gen === gen && previous.listenId === listenId) return true
+    if (previous && !preservePrevious) {
+      recognitionRef.current = null
+      previous.kill()
+    }
     const recognition = new Ctor()
     let alive = true
     const kill = () => {
@@ -218,8 +242,19 @@ export function VoiceSheet() {
     sawLiveRef.current = false
     const markLive = () => {
       if (!alive || recognitionRef.current?.obj !== recognition) return
-      if (stateRef.current.listenId !== listenId || stateRef.current.phase !== 'recording') return
-      if (stateRef.current.recognizerStatus === 'running') return
+      const phase = stateRef.current.phase
+      if (stateRef.current.listenId !== listenId) return
+      if (phase !== 'recording' && phase !== 'paused') return
+      if (phase === 'recording' && stateRef.current.recognizerStatus === 'running' && stateRef.current.segmentStartedAt != null) {
+        return
+      }
+      if (phase === 'paused' && stateRef.current.micHeld && stateRef.current.recognizerStatus === 'running') return
+      const holding = recognitionRef.current
+      if (holding?.predecessor) {
+        const old = holding.predecessor
+        holding.predecessor = null
+        old.kill()
+      }
       sawLiveRef.current = true
       const now = Date.now()
       const resumeMs = resumeTapAtRef.current == null ? null : now - resumeTapAtRef.current
@@ -233,8 +268,14 @@ export function VoiceSheet() {
       })
       window.clearTimeout(proactiveRef.current)
       proactiveRef.current = window.setTimeout(() => {
-        if (ended || recognitionRef.current?.obj !== recognition || epochRef.current !== epoch) return
-        restartAfterEnd()
+        if (!alive || ended || recognitionRef.current?.obj !== recognition || epochRef.current !== epoch) return
+        const handed = startSpeech(stateRef.current.speechGeneration, epoch, listenId, true)
+        if (!handed && recognitionRef.current?.obj === recognition) {
+          proactiveRef.current = window.setTimeout(() => {
+            if (!alive || ended || recognitionRef.current?.obj !== recognition || epochRef.current !== epoch) return
+            startSpeech(stateRef.current.speechGeneration, epoch, listenId, true)
+          }, 10_000)
+        }
       }, VOICE_PROACTIVE_RESTART_MS)
     }
     recognition.lang = brand.speechLang
@@ -244,13 +285,11 @@ export function VoiceSheet() {
       engineAt = Date.now()
     }
     recognition.onaudiostart = () => markLive()
-    const stillThisSession = () =>
-      epochRef.current === epoch &&
-      recognitionRef.current?.obj === recognition &&
-      stateRef.current.listenId === listenId &&
-      stateRef.current.phase === 'recording'
     recognition.onresult = (event) => {
-      if (!stillThisSession()) return
+      if (epochRef.current !== epoch || recognitionRef.current?.obj !== recognition) return
+      if (stateRef.current.listenId !== listenId) return
+      const phase = stateRef.current.phase
+      if (phase !== 'recording' && phase !== 'paused') return
       markLive()
       let finalText = ''
       let interimText = ''
@@ -259,32 +298,43 @@ export function VoiceSheet() {
         if (event.results[index]?.isFinal) finalText += piece
         else interimText += piece
       }
-      dispatchVoice({ type: 'result', text: finalText, interim: interimText, listenId })
+      const heard = `${finalText} ${interimText}`.trim()
+      if (stateRef.current.phase !== 'recording') {
+        if (heard) mutedThroughRef.current = heard
+        return
+      }
+      const muted = mutedThroughRef.current
+      dispatchVoice({
+        type: 'result',
+        text: muted ? transcriptAfter(finalText, muted) : finalText,
+        interim: muted ? transcriptAfter(interimText, muted) : interimText,
+        listenId,
+      })
     }
     const restartAfterEnd = () => {
       if (ended) return
       ended = true
+      const holder = recognitionRef.current
+      if (holder?.obj === recognition) holder.ended = true
+      if (holder?.predecessor?.obj === recognition) holder.predecessor.ended = true
       window.clearTimeout(proactiveRef.current)
+      if (handoffLockRef.current) return
       if (recognitionRef.current?.obj !== recognition || stateRef.current.listenId !== listenId) return
       recognitionRef.current = null
       dispatchVoice({ type: 'speech-end', now: Date.now(), listenId })
+      const phase = stateRef.current.phase
+      const holdingPause = phase === 'paused' && stateRef.current.captureWanted
       if (
         epochRef.current !== epoch ||
-        stateRef.current.phase !== 'recording' ||
+        (phase !== 'recording' && !holdingPause) ||
         stateRef.current.transcriptStalled ||
         stateRef.current.listenId !== listenId
       ) {
         return
       }
-      let restarted = false
-      for (let attempt = 0; attempt < 3 && !restarted && stateRef.current.phase === 'recording'; attempt += 1) {
-        restarted = startSpeech(stateRef.current.speechGeneration, epoch, stateRef.current.listenId)
-        if (!restarted) {
-          dispatchVoice({ type: 'mic-timeout', now: Date.now(), listenId: stateRef.current.listenId })
-        }
-      }
+      const restarted = startSpeech(stateRef.current.speechGeneration, epoch, stateRef.current.listenId)
       if (restarted) watchForMic(stateRef.current.listenId, epoch)
-      else releaseEngines()
+      else scheduleMicRetry(epoch, stateRef.current.listenId)
     }
     recognition.onerror = (event) => {
       if (recognitionRef.current?.obj !== recognition || stateRef.current.listenId !== listenId) return
@@ -295,11 +345,30 @@ export function VoiceSheet() {
       }, 1_000)
     }
     recognition.onend = () => restartAfterEnd()
-    recognitionRef.current = { gen, listenId, obj: recognition, kill }
+    const session: HeldRecognition = { gen, listenId, obj: recognition, kill, ended: false, predecessor: null }
+    if (preservePrevious && previous) {
+      session.predecessor = previous
+      recognitionRef.current = session
+      handoffLockRef.current = true
+      try {
+        recognition.start()
+      } catch {
+        handoffLockRef.current = false
+        recognitionRef.current = previous
+        alive = false
+        detachRecognition(recognition)
+        return false
+      }
+      handoffLockRef.current = false
+      watchForMic(listenId, epoch)
+      return true
+    }
+    recognitionRef.current = session
     try {
       recognition.start()
     } catch {
       recognitionRef.current = null
+      alive = false
       return false
     }
     return true
@@ -434,7 +503,8 @@ export function VoiceSheet() {
     restartTimerRef.current = window.setTimeout(() => {
       restartTimerRef.current = 0
       if (epochRef.current !== epoch || stateRef.current.listenId !== listenId) return
-      if (stateRef.current.recognizerStatus === 'running' || stateRef.current.phase !== 'recording') return
+      if (stateRef.current.recognizerStatus === 'running') return
+      if (stateRef.current.phase !== 'recording' && stateRef.current.phase !== 'paused') return
       if (stateRef.current.micRetries >= 3) {
         dispatchVoice({ type: 'mic-timeout', now: Date.now(), listenId })
         releaseEngines()
@@ -452,7 +522,17 @@ export function VoiceSheet() {
     micWatchRef.current = window.setTimeout(() => {
       micWatchRef.current = 0
       if (epochRef.current !== epoch || stateRef.current.listenId !== listenId) return
-      if (stateRef.current.recognizerStatus === 'running' || stateRef.current.phase !== 'recording') return
+      const phase = stateRef.current.phase
+      if (phase !== 'recording' && phase !== 'paused') return
+      if (stateRef.current.recognizerStatus === 'running') return
+      const current = recognitionRef.current
+      if (current?.predecessor && !current.predecessor.ended) {
+        const old = current.predecessor
+        current.predecessor = null
+        current.kill()
+        recognitionRef.current = old
+        return
+      }
       if (stateRef.current.micRetries >= 3) {
         dispatchVoice({ type: 'mic-timeout', now: Date.now(), listenId })
         releaseEngines()
@@ -537,7 +617,17 @@ export function VoiceSheet() {
   }, [state.phase, state.speechGeneration, state.speechStartFailures, state.transcriptStalled, state.listenId])
 
   useEffect(() => {
-    if (state.recognizerStatus !== 'running') return
+    if (state.phase !== 'paused' || state.pausedAt == null || !state.micHeld) return
+    const wait = Math.max(0, state.pausedAt + VOICE_SOFT_PAUSE_MS - Date.now())
+    const timer = window.setTimeout(() => {
+      releaseEngines()
+      dispatchVoice({ type: 'release-mic', now: Date.now() })
+    }, wait)
+    return () => window.clearTimeout(timer)
+  }, [state.phase, state.pausedAt, state.micHeld])
+
+  useEffect(() => {
+    if (state.phase !== 'recording' || state.recognizerStatus !== 'running') return
     const tick = window.setInterval(() => setNow(Date.now()), 250)
     const checkpoint = window.setInterval(() => {
       dispatchVoice({ type: 'checkpoint', now: Date.now() })
@@ -546,7 +636,7 @@ export function VoiceSheet() {
       window.clearInterval(tick)
       window.clearInterval(checkpoint)
     }
-  }, [state.recognizerStatus])
+  }, [state.phase, state.recognizerStatus])
 
   useEffect(() => {
     if (!hydrated || recovery) return
@@ -570,16 +660,27 @@ export function VoiceSheet() {
   function pause(event?: { preventDefault?: () => void }) {
     event?.preventDefault?.()
     if (stateRef.current.phase !== 'recording') return
-    clearRestartTimer()
-    epochRef.current += 1
+    clearRetryTimers()
     dispatchVoice({ type: 'pause', now: Date.now() })
-    releaseEngines()
     void persistNow()
   }
 
   function resume(event?: { preventDefault?: () => void }) {
     event?.preventDefault?.()
     if (!draftIdRef.current) draftIdRef.current = crypto.randomUUID()
+    const now = Date.now()
+    if (stateRef.current.phase === 'paused' && softPauseExpired(stateRef.current.pausedAt, now)) {
+      clearRestartTimer()
+      releaseEngines()
+      dispatchVoice({ type: 'release-mic', now })
+    }
+    if (recognitionRef.current && canSoftUnmute(stateRef.current, Date.now())) {
+      resumeTapAtRef.current = Date.now()
+      dispatchVoice({ type: 'resume', now: Date.now() })
+      if (stateRef.current.recognizerStatus !== 'running') watchForMic(stateRef.current.listenId, epochRef.current)
+      void persistNow()
+      return
+    }
     beginListeningFromTap()
   }
 
@@ -641,7 +742,8 @@ export function VoiceSheet() {
     savingRef.current = true
     let saved = false
     try {
-      saved = await saveNote(text, attachments)
+      const chosen = NOTE_TYPES.find((item) => item.slug === noteType) ?? NOTE_TYPES[0]
+      saved = await saveNote(text, attachments, chosen)
     } finally {
       savingRef.current = false
     }
@@ -691,7 +793,7 @@ export function VoiceSheet() {
   const lockedText = finalTranscript(state)
   const shownMs = elapsedActiveMs(state, now)
   const recording = state.phase === 'recording'
-  const micLive = state.recognizerStatus === 'running'
+  const micLive = recording && state.recognizerStatus === 'running'
   const statusLabel = captureStatusLabel(state)
   const sessionOpen = state.phase !== 'idle' || shownMs > 0 || text.trim().length > 0
   const speechMode = voiceCaptureMode(recognitionCtor() != null) === 'speech'
@@ -807,6 +909,8 @@ export function VoiceSheet() {
                 engineMs: state.lastEngineMs,
                 audioMs: state.lastAudioLatencyMs,
                 gapMs: state.lastResumeGapMs,
+                resumeKind: state.lastResumeKind,
+                held: state.micHeld,
               })}
             </p>
           )}
@@ -837,7 +941,7 @@ export function VoiceSheet() {
                 type="button"
                 data-testid="resume-recording-row"
                 onPointerDown={resume}
-                disabled={state.recognizerStatus === 'running'}
+                disabled={recording && state.recognizerStatus === 'running'}
                 className="pressable flex min-h-12 items-center justify-center gap-2 rounded-2xl bg-[var(--nc-card)] text-[16px] font-semibold disabled:opacity-40"
               >
                 <Play size={18} aria-hidden />
@@ -858,6 +962,28 @@ export function VoiceSheet() {
         </>
       )}
 
+      <p className="mt-4 text-[13px] font-medium text-[var(--nc-muted)]">Note type</p>
+      <div className="mt-1.5 flex flex-wrap gap-2" role="group" aria-label="Note type">
+        {NOTE_TYPES.map((item) => {
+          const selected = noteType === item.slug
+          return (
+            <button
+              key={item.slug}
+              type="button"
+              data-testid={`note-type-${item.slug}`}
+              aria-pressed={selected}
+              onClick={() => setNoteType(item.slug)}
+              className={`pressable min-h-10 rounded-full px-3 text-[13px] font-semibold ${
+                selected
+                  ? 'bg-[var(--nc-gold)] text-[var(--nc-gold-ink)]'
+                  : 'bg-[var(--nc-card)] text-[var(--nc-text)]'
+              }`}
+            >
+              {item.label}
+            </button>
+          )
+        })}
+      </div>
       <label className="mt-4 block text-[13px] font-medium text-[var(--nc-muted)]" htmlFor="note-text">
         Note
       </label>

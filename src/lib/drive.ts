@@ -49,6 +49,32 @@ export class DriveClient {
     return (await response.json()) as T
   }
 
+  /** Rename a folder this app created. `drive.file` can update those; full drive can too. */
+  async renameFolder(id: string, name: string): Promise<string> {
+    const cleaned = cleanFolderName(name)
+    if (!cleaned) throw new Error('That folder name is empty.')
+    const updated = await this.requestJson<DriveFolder>(
+      `${FILES}/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id,name`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: cleaned }),
+      },
+    )
+    return updated.name
+  }
+
+  /** webViewLink for a folder, used by Open in Drive. */
+  async folderWebLink(id: string): Promise<string | null> {
+    const url = `${FILES}/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id,webViewLink,trashed`
+    const response = await this.request(url)
+    if (response.status === 404) return null
+    if (!response.ok) throw new DriveRequestError(response.status, await response.text())
+    const body = (await response.json()) as { webViewLink?: string; trashed?: boolean }
+    if (body.trashed) return null
+    return body.webViewLink ?? null
+  }
+
   async getFolder(id: string): Promise<DriveFolder | null> {
     const url = `${FILES}/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id,name,trashed,mimeType`
     const response = await this.request(url)

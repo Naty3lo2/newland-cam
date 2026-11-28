@@ -7,6 +7,7 @@ import {
   VOICE_MAX_SPEECH_FAILURES,
   VOICE_MIC_START_MS,
   captureStatusLabel,
+  canSoftUnmute,
   assembleSegments,
   displayTranscript,
   finalTranscript,
@@ -18,6 +19,7 @@ import {
   userResumeDelayMs,
   userTapMayStartSpeech,
   mergeTranscript,
+  transcriptAfter,
   pulseRecordingAlert,
   reduceVoice,
   restartDelayMs,
@@ -103,17 +105,34 @@ describe('voice recognition restart', () => {
     expect(10 * 60_000).toBeLessThan(VOICE_ACTIVE_LIMIT_MS)
   })
 
-  it('does not restart after the user pauses', () => {
+  it('soft pause keeps the mic, drops words, and restarts quietly when the session ends', () => {
     let state = live(start(0), 0)
     state = reduceVoice(state, { type: 'result', text: 'hold here' })
     const generation = state.speechGeneration
+    const listenId = state.listenId
     state = reduceVoice(state, { type: 'pause', now: 5_000 })
-    state = reduceVoice(state, { type: 'speech-end', now: 5_100 })
     expect(state.phase).toBe('paused')
-    expect(state.speechGeneration).toBe(generation)
+    expect(state.recognizerStatus).toBe('running')
+    expect(state.micHeld).toBe(true)
+    expect(state.listenId).toBe(listenId)
+    expect(captureStatusLabel(state)).toBe('Paused')
+    expect(showListening(state)).toBe(false)
+    state = reduceVoice(state, { type: 'result', text: 'said while paused', interim: 'no', listenId })
     expect(displayTranscript(state)).toBe('hold here')
-    expect(state.elapsedMs).toBe(5_000)
+    state = reduceVoice(state, { type: 'speech-end', now: 5_100, listenId })
+    expect(state.phase).toBe('paused')
+    expect(state.speechGeneration).toBe(generation + 1)
+    expect(state.recognizerStatus).toBe('starting')
+    expect(state.micHeld).toBe(false)
+    expect(displayTranscript(state)).toBe('hold here')
     expect(elapsedActiveMs(state, 20_000)).toBe(5_000)
+    state = reduceVoice(state, { type: 'speech-started', now: 6_000, listenId })
+    expect(state.phase).toBe('paused')
+    expect(state.micHeld).toBe(true)
+    expect(state.recognizerStatus).toBe('running')
+    expect(elapsedActiveMs(state, 20_000)).toBe(5_000)
+    expect(canSoftUnmute(state, 6_100)).toBe(true)
+    expect(transcriptAfter('hold here and then more', 'hold here and then')).toBe('more')
   })
 
   it('treats no-speech as a restart and blocks permission errors', () => {
@@ -171,44 +190,45 @@ describe('voice recognition restart', () => {
     expect(state.speechGeneration).toBe(generation)
   })
 
-  it('pause then resume ignores late audiostart and results from the aborted recognizer', () => {
+  it('resume unmutes a held mic immediately and ignores words from the pause', () => {
     let state = live(start(0), 0)
     state = reduceVoice(state, { type: 'result', text: 'kept', listenId: state.listenId })
-    const oldId = state.listenId
-    state = reduceVoice(state, { type: 'pause', now: 26_000 })
+    const listenId = state.listenId
+    state = reduceVoice(state, { type: 'pause', now: 12_000 })
     expect(captureStatusLabel(state)).toBe('Paused')
-    expect(state.recognizerStatus).toBe('stopped')
-    expect(elapsedActiveMs(state, 50_000)).toBe(26_000)
-    state = reduceVoice(state, { type: 'speech-started', now: 27_000, listenId: oldId, latencyMs: 12 })
-    state = reduceVoice(state, { type: 'result', text: 'late junk', interim: 'no', listenId: oldId })
-    state = reduceVoice(state, { type: 'speech-end', now: 27_100, listenId: oldId })
-    expect(state.phase).toBe('paused')
-    expect(state.recognizerStatus).toBe('stopped')
-    expect(finalTranscript(state)).toBe('kept')
+    expect(showListening(state)).toBe(false)
+    expect(elapsedActiveMs(state, 46_000)).toBe(12_000)
+    state = reduceVoice(state, { type: 'result', text: 'while paused', interim: 'no', listenId })
+    state = reduceVoice(state, { type: 'speech-started', now: 20_000, listenId, latencyMs: 4 })
     expect(state.interimText).toBe('')
-    expect(elapsedActiveMs(state, 70_000)).toBe(26_000)
+    expect(finalTranscript(state)).toBe('kept')
+    expect(elapsedActiveMs(state, 46_000)).toBe(12_000)
 
-    state = reduceVoice(state, { type: 'resume', now: 27_200 })
+    state = reduceVoice(state, { type: 'resume', now: 46_000 })
+    expect(captureStatusLabel(state)).toBe('Listening…')
+    expect(showListening(state)).toBe(true)
+    expect(state.lastResumeKind).toBe('soft')
+    expect(state.lastResumeGapMs).toBe(0)
+    expect(state.listenId).toBe(listenId)
+    expect(elapsedActiveMs(state, 50_000)).toBe(16_000)
+    state = reduceVoice(state, { type: 'result', text: 'kept and after', listenId })
+    expect(finalTranscript(state)).toBe('kept and after')
+  })
+
+  it('releases the mic after five minutes paused so the next Resume is a cold start', () => {
+    let state = live(start(0), 0)
+    state = reduceVoice(state, { type: 'pause', now: 1_000 })
+    expect(canSoftUnmute(state, 1_000 + 5 * 60_000 - 1)).toBe(true)
+    state = reduceVoice(state, { type: 'release-mic', now: 1_000 + 5 * 60_000 })
+    expect(state.micHeld).toBe(false)
+    expect(state.recognizerStatus).toBe('stopped')
+    expect(canSoftUnmute(state, 1_000 + 5 * 60_000)).toBe(false)
+    state = reduceVoice(state, { type: 'resume', now: 1_000 + 5 * 60_000 })
+    expect(state.phase).toBe('recording')
+    expect(state.lastResumeKind).toBe('cold')
     expect(captureStatusLabel(state)).toBe('Starting mic…')
     expect(showListening(state)).toBe(false)
-    expect(elapsedActiveMs(state, 40_000)).toBe(26_000)
-    state = reduceVoice(state, { type: 'speech-started', now: 30_000, listenId: oldId, latencyMs: 1 })
-    state = reduceVoice(state, { type: 'result', text: 'still junk', interim: 'nope', listenId: oldId })
-    state = reduceVoice(state, { type: 'speech-end', now: 31_000, listenId: oldId })
-    expect(captureStatusLabel(state)).toBe('Starting mic…')
-    expect(finalTranscript(state)).toBe('kept')
-    expect(state.interimText).toBe('')
-    state = reduceVoice(state, {
-      type: 'speech-started',
-      now: 28_000,
-      listenId: state.listenId,
-      latencyMs: 800,
-      resumeMs: 800,
-    })
-    expect(captureStatusLabel(state)).toBe('Listening…')
-    expect(state.lastAudioLatencyMs).toBe(800)
-    expect(state.lastResumeGapMs).toBe(800)
-    expect(elapsedActiveMs(state, 30_000)).toBe(28_000)
+    expect(elapsedActiveMs(state, 400_000)).toBe(1_000)
   })
 
   it('a second Pause then Resume drops a carried-over backoff', () => {
@@ -301,13 +321,17 @@ describe('voice recognition restart', () => {
     expect(elapsedActiveMs(state, 90_000)).toBe(66_000)
   })
 
-  it('pause and stop win over a restart that is still in flight', () => {
+  it('pause stays paused when a restart fails, and stop ignores late events', () => {
     let paused = reduceVoice(live(start(0), 0), { type: 'pause', now: 100 })
     const pausedGeneration = paused.speechGeneration
     paused = reduceVoice(paused, { type: 'speech-start-failed', now: 120, error: 'InvalidStateError' })
+    expect(paused.phase).toBe('paused')
+    expect(paused.recognizerStatus).toBe('stopped')
+    expect(paused.speechGeneration).toBe(pausedGeneration)
     paused = reduceVoice(paused, { type: 'speech-end', now: 140 })
     expect(paused.phase).toBe('paused')
-    expect(paused.speechGeneration).toBe(pausedGeneration)
+    expect(paused.speechGeneration).toBe(pausedGeneration + 1)
+    expect(captureStatusLabel(paused)).toBe('Paused')
     expect(elapsedActiveMs(paused, 10_000)).toBe(100)
 
     let stopped = reduceVoice(start(0), { type: 'stop', now: 100 })
@@ -410,9 +434,11 @@ describe('voice interruptions', () => {
         engineMs: 40,
         audioMs: 24000,
         gapMs: 41000,
+        resumeKind: 'cold',
+        held: true,
       }),
     ).toBe(
-      'build 524fe3b · recognizer running · restarts 4 · last audio-capture · recorder off · engine 40ms · audio 24000ms · resume 41000ms',
+      'build 524fe3b · recognizer running · restarts 4 · last audio-capture · recorder off · engine 40ms · audio 24000ms · resume cold 41000ms · hold on',
     )
   })
 

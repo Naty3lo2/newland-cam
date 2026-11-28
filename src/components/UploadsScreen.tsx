@@ -6,7 +6,7 @@ import type { UploadMeta } from '../types'
 import { useApp } from '../state/useApp'
 
 export function UploadsScreen() {
-  const { uploads, auth, online, retry, retryFailed, clearFinished, openDraftReview } = useApp()
+  const { uploads, auth, online, retry, retryFailed, clearFinished, openDraftReview, copySavedNote, shareSavedNote } = useApp()
   const counts = {
     draft: uploads.filter((item) => item.status === 'draft').length,
     queued: uploads.filter((item) => item.status === 'queued').length,
@@ -63,7 +63,15 @@ export function UploadsScreen() {
           )}
           <ul className="mt-4 flex flex-col gap-2">
             {[...active, ...drafts, ...finished].map((item) => (
-              <UploadRow key={item.id} item={item} connected={connected} online={online} onRetry={() => void retry(item.id)} />
+              <UploadRow
+                key={item.id}
+                item={item}
+                connected={connected}
+                online={online}
+                onRetry={() => void retry(item.id)}
+                onCopy={() => void copySavedNote(item.id)}
+                onShare={() => void shareSavedNote(item.id)}
+              />
             ))}
           </ul>
           {finished.length > 0 && (
@@ -82,11 +90,15 @@ function UploadRow({
   connected,
   online,
   onRetry,
+  onCopy,
+  onShare,
 }: {
   item: UploadMeta
   connected: boolean
   online: boolean
   onRetry: () => void
+  onCopy: () => void
+  onShare: () => void
 }) {
   const label = uploadStatusLabel({
     status: item.status,
@@ -124,6 +136,16 @@ function UploadRow({
           <button type="button" onClick={onRetry} className="mt-2 text-[13px] font-semibold text-[var(--nc-gold)]">
             Retry
           </button>
+        )}
+        {item.kind === 'note' && item.mimeType.startsWith('text/') && (
+          <div className="mt-2 flex gap-4">
+            <button type="button" data-testid="copy-note" onClick={onCopy} className="text-[13px] font-semibold text-[var(--nc-gold)]">
+              Copy
+            </button>
+            <button type="button" data-testid="share-note" onClick={onShare} className="text-[13px] font-semibold text-[var(--nc-gold)]">
+              Share
+            </button>
+          </div>
         )}
       </div>
     </li>

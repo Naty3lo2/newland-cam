@@ -18,6 +18,7 @@ export function JobsScreen() {
     syncing,
     driveWarning,
     driveInfo,
+    openJobsiteDrive,
   } = useApp()
   const rows = [...jobsites].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
 
@@ -60,9 +61,17 @@ export function JobsScreen() {
                     {jobsite.address || (jobsite.latitude != null ? 'Pinned' : 'Not pinned yet')} · {formatWhen(jobsite.lastUsedAt)}
                   </span>
                 </button>
-                <div className="px-4 pb-3">
+                <div className="flex gap-4 px-4 pb-3">
                   <button type="button" onClick={() => openEditJobsite(jobsite.id)} className="text-[13px] font-medium text-[var(--nc-gold)]">
                     Edit
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-drive"
+                    onClick={() => void openJobsiteDrive(jobsite.id)}
+                    className="text-[13px] font-medium text-[var(--nc-gold)]"
+                  >
+                    Open in Drive
                   </button>
                 </div>
               </li>

@@ -63,12 +63,15 @@ export function noteFileText(input: {
   capturedAtLocal: string
   text: string
   audioFilenames?: readonly string[]
+  noteTypeLabel?: string | null
 }): string {
-  const lines = [
+  const lines: string[] = []
+  if (input.noteTypeLabel) lines.push(input.noteTypeLabel)
+  lines.push(
     `${brand.appName} jobsite note`,
     `Jobsite: ${input.jobsiteName}`,
     `Written: ${input.capturedAtLocal}`,
-  ]
+  )
   for (const name of input.audioFilenames ?? []) lines.push(`Audio: ${name}`)
   lines.push('', input.text.trim(), '')
   return lines.join('\n')

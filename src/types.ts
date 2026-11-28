@@ -13,6 +13,7 @@ export type Jobsite = {
   longitude: number | null
   driveFolderId: string | null
   driveFolderName: string | null
+  driveWebViewLink?: string | null
   createdAt: number
   lastUsedAt: number
 }
