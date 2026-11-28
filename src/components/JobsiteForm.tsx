@@ -5,6 +5,7 @@ import {
   JOB_TYPES,
   buildJobName,
   currentJobMonth,
+  jobNamePreview,
   findSimilarJob,
   jobNamePool,
   parseJobName,
@@ -203,7 +204,7 @@ export function JobsiteForm() {
         ))}
       </select>
       <p className="mt-3 text-[13px] leading-snug text-[var(--nc-muted)]" data-testid="jobsite-name-preview">
-        {built ? built : 'Name appears when the client and street are filled in.'}
+        {jobNamePreview({ month, client, street, type: jobType })}
       </p>
       {legacyName && !built && (
         <p className="mt-2 text-[13px] leading-snug text-[var(--nc-muted)]">

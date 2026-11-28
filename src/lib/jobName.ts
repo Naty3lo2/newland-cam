@@ -38,6 +38,15 @@ export function parseJobName(name: string): JobNameParts | null {
   return { month: match[1], client: match[2].trim(), street: match[3].trim(), type: match[4] }
 }
 
+/** Preview line for the job form. Type stays called out until one is picked. */
+export function jobNamePreview(input: { client: string; street: string; type: string; month: string }): string {
+  if (input.client.trim() && input.street.trim() && input.type.trim()) return buildJobName(input)
+  const hints: string[] = []
+  if (!input.type.trim()) hints.push('Type is required.')
+  if (!input.client.trim() || !input.street.trim()) hints.push('Name appears when the client and street are filled in.')
+  return hints.join(' ')
+}
+
 /** `2026-11 Bodkin - 616 Sunset Dr - ADU` */
 export function buildJobName(input: { month: string; client: string; street: string; type: string }): string {
   const month = input.month.trim()

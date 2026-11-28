@@ -4,6 +4,7 @@ import { buildNoteFilename, formatNoteStamp, formatNoteWhen, uniqueNoteFilename 
 import {
   buildJobName,
   currentJobMonth,
+  jobNamePreview,
   findSimilarJob,
   jobNamePool,
   parseJobName,
@@ -14,6 +15,13 @@ describe('job name builder', () => {
     const name = buildJobName({ month: '2026-11', client: 'Bodkin', street: '616 Sunset Dr', type: 'ADU' })
     expect(name).toBe('2026-11 Bodkin - 616 Sunset Dr - ADU')
     expect(parseJobName(name)).toEqual({ month: '2026-11', client: 'Bodkin', street: '616 Sunset Dr', type: 'ADU' })
+    expect(jobNamePreview({ month: '2026-11', client: '', street: '', type: '' })).toBe(
+      'Type is required. Name appears when the client and street are filled in.',
+    )
+    expect(jobNamePreview({ month: '2026-11', client: 'Bodkin', street: '616 Sunset Dr', type: '' })).toBe(
+      'Type is required.',
+    )
+    expect(jobNamePreview({ month: '2026-11', client: 'Bodkin', street: '616 Sunset Dr', type: 'ADU' })).toBe(name)
     expect(currentJobMonth(new Date('2026-11-28T12:00:00'))).toBe('2026-11')
   })
 

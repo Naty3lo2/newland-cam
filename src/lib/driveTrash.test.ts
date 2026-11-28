@@ -85,6 +85,125 @@ describe('upload stamp', () => {
   })
 })
 
+const LEGACY_HASH = 'ab'.repeat(32)
+
+function legacyFile(id: string, appProperties?: Record<string, string>) {
+  return {
+    id,
+    name: '20261127-163316_note-2.m4a',
+    mimeType: 'audio/mp4',
+    appProperties,
+  }
+}
+
+describe('legacy restamp', () => {
+  it('writes createdBy onto a file this app already marked, then trashFile accepts it', async () => {
+    const methods: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        const href = String(url)
+        methods.push(`${method} ${href.includes('fields=id,appProperties') ? 'stamp' : href.includes('fields=id,trashed') ? 'trash' : href.includes('/files?') ? 'list' : 'read'}`)
+        if (method === 'GET' && href.includes('/files?')) {
+          return json({
+            files: [
+              legacyFile('legacy-m4a', {
+                source: 'newland-cam',
+                contentHash: LEGACY_HASH,
+                jobsiteFolderId: 'job-1',
+              }),
+            ],
+          })
+        }
+        if (method === 'PATCH' && href.includes('fields=id,appProperties')) {
+          expect(JSON.parse(String(init?.body))).toEqual({
+            appProperties: { createdBy: 'newland-cam', appVersion: '1.0.0' },
+          })
+          return json({ id: 'legacy-m4a' })
+        }
+        if (method === 'GET' && href.includes('/files/legacy-m4a')) {
+          return json({
+            id: 'legacy-m4a',
+            mimeType: 'audio/mp4',
+            parents: ['notes'],
+            appProperties: { createdBy: 'newland-cam', appVersion: '1.0.0', source: 'newland-cam' },
+          })
+        }
+        if (method === 'PATCH' && href.includes('fields=id,trashed')) {
+          return json({ id: 'legacy-m4a', trashed: true })
+        }
+        return json({}, 404)
+      }),
+    )
+    const drive = new DriveClient('token')
+    const listed = await drive.listJobFiles('job-1')
+    expect(listed.map((file) => ({ id: file.id, createdByApp: file.createdByApp }))).toEqual([
+      { id: 'legacy-m4a', createdByApp: true },
+    ])
+    await drive.trashFile('legacy-m4a')
+    expect(methods).toEqual(['GET list', 'PATCH stamp', 'GET read', 'PATCH trash'])
+  })
+
+  it('does not restamp a file missing the hash or folder id, and trashFile still refuses it', async () => {
+    const methods: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        const href = String(url)
+        methods.push(method)
+        if (method === 'GET' && href.includes('/files?')) {
+          return json({ files: [legacyFile('partial', { source: 'newland-cam' })] })
+        }
+        if (method === 'GET' && href.includes('/files/partial')) {
+          return json({
+            id: 'partial',
+            mimeType: 'audio/mp4',
+            parents: ['notes'],
+            appProperties: { source: 'newland-cam' },
+          })
+        }
+        return json({}, 500)
+      }),
+    )
+    const drive = new DriveClient('token')
+    const listed = await drive.listJobFiles('job-1')
+    expect(listed[0]?.createdByApp).toBe(false)
+    await expect(drive.trashFile('partial')).rejects.toThrow(/not created by Newland Cam/)
+    expect(methods).toEqual(['GET', 'GET'])
+  })
+
+  it('does not restamp from a filename alone', async () => {
+    const methods: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        methods.push(init?.method ?? 'GET')
+        return json({
+          files: [{ id: 'by-name', name: '20261127-163316_note-2.m4a', mimeType: 'audio/mp4' }],
+        })
+      }),
+    )
+    const listed = await new DriveClient('token').listJobFiles('job-1')
+    expect(listed[0]?.createdByApp).toBe(false)
+    expect(methods).toEqual(['GET'])
+  })
+
+  it('does not restamp when the file list cannot be read', async () => {
+    const methods: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        methods.push(init?.method ?? 'GET')
+        return new Response('unavailable', { status: 500 })
+      }),
+    )
+    await expect(new DriveClient('token').listJobFiles('job-1')).rejects.toThrow()
+    expect(methods).toEqual(['GET'])
+  })
+})
+
 describe('trashFile', () => {
   it('refuses a file without the createdBy stamp and does not patch it', async () => {
     const fetchMock = vi.fn(async () =>
