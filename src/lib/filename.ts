@@ -41,6 +41,16 @@ export function buildPhotoFilename(stamp: string, hash: string, name: string, mi
   return `${stamp}_${hash.slice(0, 8)}.${extensionFor(name, mime)}`
 }
 
+/** `2026-11-27 5:40 PM` for the first line of a jobsite note. */
+export function formatNoteWhen(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  const minutes = String(date.getMinutes()).padStart(2, '0')
+  const suffix = date.getHours() >= 12 ? 'PM' : 'AM'
+  const hour12 = date.getHours() % 12 || 12
+  return `${date.getFullYear()}-${month}-${day} ${hour12}:${minutes} ${suffix}`
+}
+
 /** Minute precision, matching `20261124-0900_site-walk.txt`. */
 export function formatNoteStamp(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, '0')

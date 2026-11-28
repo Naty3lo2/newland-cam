@@ -736,9 +736,12 @@ export function VoiceSheet() {
     )
     if (epochRef.current !== epoch) return
     const mime = mimeRef.current || 'audio/mp4'
-    const attachments = assembleSegments(chunks, mime)
-      .filter((blob) => blob.size > 0)
-      .map((blob) => ({ blob, mimeType: blob.type || mime }))
+    const speechMode = voiceCaptureMode(recognitionCtor() != null) === 'speech'
+    const attachments = speechMode
+      ? []
+      : assembleSegments(chunks, mime)
+          .filter((blob) => blob.size > 0)
+          .map((blob) => ({ blob, mimeType: blob.type || mime }))
     savingRef.current = true
     let saved = false
     try {

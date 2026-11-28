@@ -58,22 +58,35 @@ export function noteDescription(item: UploadMeta): string {
   ].join('\n')
 }
 
+/** `Site walk — 2026-11-27 5:40 PM — 2026-11 Bodkin - 616 Sunset Dr - ADU` */
+export function noteHeading(input: { noteTypeLabel: string; whenLabel: string; jobsiteName: string }): string {
+  return `${input.noteTypeLabel} — ${input.whenLabel} — ${input.jobsiteName}`
+}
+
 export function noteFileText(input: {
   jobsiteName: string
   capturedAtLocal: string
   text: string
   audioFilenames?: readonly string[]
   noteTypeLabel?: string | null
+  whenLabel?: string | null
 }): string {
-  const lines: string[] = []
-  if (input.noteTypeLabel) lines.push(input.noteTypeLabel)
-  lines.push(
+  const transcript = input.text.trim()
+  if (input.noteTypeLabel) {
+    const heading = noteHeading({
+      noteTypeLabel: input.noteTypeLabel,
+      whenLabel: input.whenLabel?.trim() || input.capturedAtLocal,
+      jobsiteName: input.jobsiteName,
+    })
+    return [heading, '', transcript, ''].join('\n')
+  }
+  const lines: string[] = [
     `${brand.appName} jobsite note`,
     `Jobsite: ${input.jobsiteName}`,
     `Written: ${input.capturedAtLocal}`,
-  )
+  ]
   for (const name of input.audioFilenames ?? []) lines.push(`Audio: ${name}`)
-  lines.push('', input.text.trim(), '')
+  lines.push('', transcript, '')
   return lines.join('\n')
 }
 

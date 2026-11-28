@@ -5,6 +5,7 @@ import {
   buildNoteAudioFilename,
   buildNoteFilename,
   formatNoteStamp,
+  formatNoteWhen,
   buildPhotoFilename,
   formatExifLocal,
   formatLocalStamp,
@@ -140,8 +141,9 @@ export async function buildNoteUpload(input: {
     jobsiteName: input.jobsite.name,
     capturedAtLocal,
     text: input.text,
-    audioFilenames: input.audioFilenames,
+    audioFilenames: input.noteTypeLabel ? undefined : input.audioFilenames,
     noteTypeLabel: input.noteTypeLabel,
+    whenLabel: formatNoteWhen(now),
   })
   const blob = new Blob([body], { type: 'text/plain' })
   const hash = await sha256Hex(blob)

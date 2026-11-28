@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { noteFileText } from './driveMeta'
-import { buildNoteFilename, formatNoteStamp } from './filename'
+import { buildNoteFilename, formatNoteStamp, formatNoteWhen } from './filename'
 import {
   buildJobName,
   currentJobMonth,
@@ -35,13 +35,16 @@ describe('note type filenames', () => {
     const stamp = formatNoteStamp(new Date(2026, 10, 24, 9, 0, 30))
     expect(stamp).toBe('20261124-0900')
     expect(buildNoteFilename(stamp, 'site-walk')).toBe('20261124-0900_site-walk.txt')
+    expect(formatNoteWhen(new Date(2026, 10, 27, 17, 40))).toBe('2026-11-27 5:40 PM')
+    expect(formatNoteWhen(new Date(2026, 10, 27, 0, 5))).toBe('2026-11-27 12:05 AM')
     const file = noteFileText({
       jobsiteName: '2026-11 Bodkin - 616 Sunset Dr - ADU',
-      capturedAtLocal: '2026:11:24 09:00:30',
+      capturedAtLocal: '2026:11:27 17:40:00',
+      whenLabel: '2026-11-27 5:40 PM',
       text: 'North wall is open.',
       noteTypeLabel: 'Site walk',
     })
-    expect(file.startsWith('Site walk\n')).toBe(true)
-    expect(file).toContain('North wall is open.')
+    expect(file.startsWith('Site walk — 2026-11-27 5:40 PM — 2026-11 Bodkin - 616 Sunset Dr - ADU\n\nNorth wall is open.')).toBe(true)
+    expect(file.includes('Newland Cam jobsite note')).toBe(false)
   })
 })
