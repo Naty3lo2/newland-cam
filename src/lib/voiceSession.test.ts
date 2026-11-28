@@ -4,15 +4,22 @@ import { buildNoteAudioFilename } from './filename'
 import {
   VOICE_ACTIVE_LIMIT_MS,
   VOICE_AUTOSAVE_MS,
+  VOICE_MAX_SPEECH_FAILURES,
   assembleSegments,
   displayTranscript,
+  finalTranscript,
+  showListening,
   elapsedActiveMs,
   formatRecordedTime,
   initialVoiceState,
   mergeTranscript,
   pulseRecordingAlert,
   reduceVoice,
+  restartDelayMs,
+  settleTeardown,
   stateFromDraft,
+  voiceCaptureMode,
+  voiceDebugLine,
   voiceDraftRecord,
   type VoiceState,
 } from './voiceSession'
@@ -31,6 +38,22 @@ describe('voice transcript merge', () => {
     expect(mergeTranscript('the north wall is cracked', 'is cracked and needs paint')).toBe(
       'the north wall is cracked and needs paint',
     )
+  })
+
+  it('shows interim words before they are final and keeps them on save', () => {
+    let state = start()
+    expect(showListening(state)).toBe(true)
+    state = reduceVoice(state, { type: 'result', text: '', interim: 'north wall' })
+    expect(finalTranscript(state)).toBe('')
+    expect(state.interimText).toBe('north wall')
+    expect(displayTranscript(state)).toBe('north wall')
+    state = reduceVoice(state, { type: 'result', text: 'north wall', interim: 'is open' })
+    expect(finalTranscript(state)).toBe('north wall')
+    expect(displayTranscript(state)).toBe('north wall is open')
+    state = reduceVoice(state, { type: 'speech-end', now: 3_000 })
+    expect(finalTranscript(state)).toBe('north wall is open')
+    expect(state.interimText).toBe('')
+    expect(showListening(state)).toBe(true)
   })
 
   it('keeps a manual edit and only appends speech that follows it', () => {
@@ -102,17 +125,65 @@ describe('voice recognition restart', () => {
     expect(denied.speechGeneration).toBe(generation)
   })
 
-  it('stops retrying a recognizer that will not start and leaves the note recording', () => {
-    let state = start()
-    state = reduceVoice(state, { type: 'speech-start-failed', now: 1 })
-    state = reduceVoice(state, { type: 'speech-start-failed', now: 2 })
-    expect(state.transcriptStalled).toBe(false)
-    state = reduceVoice(state, { type: 'speech-start-failed', now: 3 })
-    expect(state.phase).toBe('recording')
-    expect(state.transcriptStalled).toBe(true)
+  it('gives up when recognition.start keeps throwing', () => {
+    let state = start(0)
+    for (let attempt = 0; attempt < VOICE_MAX_SPEECH_FAILURES - 1; attempt += 1) {
+      state = reduceVoice(state, {
+        type: 'speech-start-failed',
+        now: 1_000 + attempt * 10,
+        error: 'InvalidStateError',
+      })
+      expect(state.phase).toBe('recording')
+    }
     const generation = state.speechGeneration
-    state = reduceVoice(state, { type: 'speech-end', now: 4 })
+    state = reduceVoice(state, { type: 'speech-start-failed', now: 2_000, error: 'InvalidStateError' })
+    expect(state.phase).toBe('interrupted')
+    expect(state.alert).toBe(true)
+    expect(state.transcriptStalled).toBe(true)
     expect(state.speechGeneration).toBe(generation)
+    expect(state.interruptedReason).toMatch(/Resume recording/)
+    state = reduceVoice(state, { type: 'speech-start-failed', now: 3_000, error: 'InvalidStateError' })
+    expect(state.speechGeneration).toBe(generation)
+  })
+
+  it('stops a burst of empty recognition restarts instead of spinning', () => {
+    let state = start(0)
+    for (let attempt = 0; attempt < 8 && state.phase === 'recording'; attempt += 1) {
+      state = reduceVoice(state, { type: 'speech-end', now: 100 + attempt * 40 })
+    }
+    expect(state.phase).toBe('interrupted')
+    expect(state.alert).toBe(true)
+    expect(state.speechGeneration).toBeLessThan(8)
+    const generation = state.speechGeneration
+    state = reduceVoice(state, { type: 'speech-end', now: 5_000 })
+    expect(state.phase).toBe('interrupted')
+    expect(state.speechGeneration).toBe(generation)
+  })
+
+  it('pause and stop win over a restart that is still in flight', () => {
+    let paused = reduceVoice(start(0), { type: 'pause', now: 100 })
+    const pausedGeneration = paused.speechGeneration
+    paused = reduceVoice(paused, { type: 'speech-start-failed', now: 120, error: 'InvalidStateError' })
+    paused = reduceVoice(paused, { type: 'speech-end', now: 140 })
+    expect(paused.phase).toBe('paused')
+    expect(paused.speechGeneration).toBe(pausedGeneration)
+    expect(elapsedActiveMs(paused, 10_000)).toBe(100)
+
+    let stopped = reduceVoice(start(0), { type: 'stop', now: 100 })
+    const stoppedGeneration = stopped.speechGeneration
+    stopped = reduceVoice(stopped, { type: 'speech-end', now: 200 })
+    stopped = reduceVoice(stopped, { type: 'speech-start-failed', now: 220, error: 'InvalidStateError' })
+    expect(stopped.phase).toBe('idle')
+    expect(stopped.captureWanted).toBe(false)
+    expect(stopped.speechGeneration).toBe(stoppedGeneration)
+  })
+
+  it('backs off between recognition restarts', () => {
+    expect(restartDelayMs(0)).toBeLessThan(restartDelayMs(1))
+    expect(restartDelayMs(1)).toBeLessThan(restartDelayMs(4))
+    expect(restartDelayMs(20)).toBe(5_000)
+    expect(voiceCaptureMode(true)).toBe('speech')
+    expect(voiceCaptureMode(false)).toBe('audio')
   })
 })
 
@@ -165,21 +236,30 @@ describe('voice autosave and recovery', () => {
 })
 
 describe('voice interruptions', () => {
-  it('keeps the transcript and asks to resume once when the mic track ends', () => {
+  it('keeps the transcript and shows Resume when the mic track ends', () => {
     let state = start(0)
     state = reduceVoice(state, { type: 'result', text: 'door frame' })
     state = reduceVoice(state, { type: 'track-ended', now: 8_000 })
     expect(state.phase).toBe('interrupted')
-    expect(state.alert).toBe(false)
-    expect(state.autoResumeToken).toBe(1)
+    expect(state.alert).toBe(true)
     expect(displayTranscript(state)).toBe('door frame')
     expect(state.elapsedMs).toBe(8_000)
+    const generation = state.speechGeneration
+    state = reduceVoice(state, { type: 'speech-end', now: 8_100 })
+    expect(state.phase).toBe('interrupted')
+    expect(state.speechGeneration).toBe(generation)
+  })
 
-    state = reduceVoice(state, { type: 'resume', now: 8_200 })
-    state = reduceVoice(state, { type: 'track-ended', now: 8_400 })
-    expect(state.alert).toBe(true)
-    expect(state.autoResumeToken).toBe(1)
-    expect(displayTranscript(state)).toBe('door frame')
+  it('saves the chunks already captured when MediaRecorder onstop never fires', async () => {
+    const pending = new Promise<string[]>(() => {})
+    const saved = await settleTeardown(pending, 20, ['chunk-a'])
+    expect(saved).toEqual(['chunk-a'])
+  })
+
+  it('formats the hidden on-device debug line', () => {
+    expect(
+      voiceDebugLine({ recognizer: 'running', restarts: 4, lastError: 'audio-capture', recorder: 'off' }),
+    ).toBe('recognizer running · restarts 4 · last audio-capture · recorder off')
   })
 
   it('alerts when the microphone cannot be opened again', () => {

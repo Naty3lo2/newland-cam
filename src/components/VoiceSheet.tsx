@@ -12,19 +12,25 @@ import {
 import {
   VOICE_AUTOSAVE_MS,
   VOICE_CHUNK_MS,
-  VOICE_RESTART_DELAY_MS,
+  VOICE_TEARDOWN_TIMEOUT_MS,
   assembleSegments,
   displayTranscript,
+  finalTranscript,
   elapsedActiveMs,
   formatRecordedTime,
   initialVoiceState,
   pickAudioMime,
   pulseRecordingAlert,
   reduceVoice,
+  restartDelayMs,
+  settleTeardown,
+  voiceCaptureMode,
   voiceChunkKey,
+  voiceDebugLine,
   voiceDraftRecord,
   type VoiceChunk,
   type VoiceDraftRecord,
+  type VoiceEvent,
   type VoiceState,
 } from '../lib/voiceSession'
 import { useApp } from '../state/useApp'
@@ -41,6 +47,7 @@ type Recognition = {
   onend: (() => void) | null
   start: () => void
   stop: () => void
+  abort?: () => void
 }
 
 function recognitionCtor(): (new () => Recognition) | null {
@@ -51,7 +58,7 @@ function recognitionCtor(): (new () => Recognition) | null {
   return candidate.SpeechRecognition ?? candidate.webkitSpeechRecognition ?? null
 }
 
-function voiceReducer(state: VoiceState, event: Parameters<typeof reduceVoice>[1]): VoiceState {
+function voiceReducer(state: VoiceState, event: VoiceEvent): VoiceState {
   return reduceVoice(state, event)
 }
 
@@ -62,18 +69,15 @@ export function VoiceSheet() {
   const [recovery, setRecovery] = useState<VoiceDraftRecord | null>(null)
   const [hydrated, setHydrated] = useState(false)
   const [chunkCount, setChunkCount] = useState(0)
+  const [debugOn, setDebugOn] = useState(false)
+  const [recorderStatus, setRecorderStatus] = useState<'off' | 'recording' | 'inactive'>('off')
 
   const stateRef = useRef(state)
   const recoveryRef = useRef(recovery)
   const hydratedRef = useRef(hydrated)
   const jobsiteIdRef = useRef<string | null>(activeJobsite?.id ?? null)
-
-  useEffect(() => {
-    stateRef.current = state
-    recoveryRef.current = recovery
-    hydratedRef.current = hydrated
-    jobsiteIdRef.current = activeJobsite?.id ?? null
-  })
+  const epochRef = useRef(0)
+  const debugTaps = useRef({ count: 0, at: 0 })
 
   const draftIdRef = useRef('')
   const segmentRef = useRef(0)
@@ -82,50 +86,60 @@ export function VoiceSheet() {
   const chunksRef = useRef<VoiceChunk[]>([])
   const mimeRef = useRef('')
   const recognitionRef = useRef<{ gen: number; obj: Recognition } | null>(null)
-  const recorderRef = useRef<{ gen: number; obj: MediaRecorder; pump: number; advance: () => void } | null>(null)
+  const recorderRef = useRef<{ gen: number; obj: MediaRecorder; pump: number } | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
-  const autoHandled = useRef(0)
   const alerted = useRef(false)
   const savingRef = useRef(false)
+  const audioUsedRef = useRef(false)
   const persistChain = useRef(Promise.resolve())
+  const finalChunkWait = useRef<(() => void) | null>(null)
 
-  function stopAudio() {
+  function dispatchVoice(event: VoiceEvent) {
+    stateRef.current = reduceVoice(stateRef.current, event)
+    dispatch(event)
+  }
+
+  function releaseEngines() {
+    const recognition = recognitionRef.current
+    recognitionRef.current = null
+    if (recognition) {
+      try {
+        recognition.obj.abort?.()
+      } catch {
+        /* already ended */
+      }
+      try {
+        recognition.obj.stop()
+      } catch {
+        /* already ended */
+      }
+    }
     const recorder = recorderRef.current
     recorderRef.current = null
     if (recorder) {
       window.clearInterval(recorder.pump)
-      recorder.advance()
-      if (recorder.obj.state !== 'inactive') {
-        try {
-          recorder.obj.requestData()
-        } catch {
-          /* already stopped */
-        }
-        try {
-          recorder.obj.stop()
-        } catch {
-          /* already stopped */
-        }
+      try {
+        recorder.obj.requestData()
+      } catch {
+        /* already stopped */
+      }
+      try {
+        recorder.obj.stop()
+      } catch {
+        /* already stopped */
       }
     }
     const stream = streamRef.current
     streamRef.current = null
-    stream?.getTracks().forEach((track) => track.stop())
-  }
-
-  function stopRecognition() {
-    const recognition = recognitionRef.current
-    recognitionRef.current = null
-    try {
-      recognition?.obj.stop()
-    } catch {
-      /* already ended */
-    }
-  }
-
-  function stopEngines() {
-    stopRecognition()
-    stopAudio()
+    stream?.getTracks().forEach((track) => {
+      try {
+        track.stop()
+      } catch {
+        /* already stopped */
+      }
+    })
+    finalChunkWait.current?.()
+    finalChunkWait.current = null
   }
 
   function persistNow(snapshot = stateRef.current, at = Date.now()) {
@@ -139,7 +153,7 @@ export function VoiceSheet() {
       now: at,
       mimeType: mimeRef.current,
       chunkCount: chunkCountRef.current,
-      nextSegment: segmentRef.current + (recorderRef.current ? 1 : 0),
+      nextSegment: segmentRef.current,
     })
     if (!draft.text.trim() && draft.chunkCount === 0 && snapshot.phase === 'idle') return persistChain.current
     persistChain.current = persistChain.current
@@ -147,6 +161,178 @@ export function VoiceSheet() {
       .catch(() => undefined)
     return persistChain.current
   }
+
+  function startSpeech(gen: number, epoch: number): boolean {
+    if (epochRef.current !== epoch || stateRef.current.phase !== 'recording' || stateRef.current.transcriptStalled) {
+      return false
+    }
+    const Ctor = recognitionCtor()
+    if (!Ctor) return false
+    if (recognitionRef.current?.gen === gen) return true
+    const previous = recognitionRef.current
+    recognitionRef.current = null
+    if (previous) {
+      try {
+        previous.obj.abort?.()
+      } catch {
+        /* already ended */
+      }
+      try {
+        previous.obj.stop()
+      } catch {
+        /* already ended */
+      }
+    }
+    const recognition = new Ctor()
+    recognition.lang = brand.speechLang
+    recognition.continuous = true
+    recognition.interimResults = true
+    let ended = false
+    recognition.onresult = (event) => {
+      if (epochRef.current !== epoch || stateRef.current.phase !== 'recording') return
+      let finalText = ''
+      let interimText = ''
+      for (let index = 0; index < event.results.length; index += 1) {
+        const piece = event.results[index]?.[0]?.transcript ?? ''
+        if (event.results[index]?.isFinal) finalText += piece
+        else interimText += piece
+      }
+      dispatchVoice({ type: 'result', text: finalText, interim: interimText })
+    }
+    recognition.onerror = (event) => {
+      if (recognitionRef.current?.obj !== recognition) return
+      dispatchVoice({ type: 'speech-error', error: event.error ?? '', now: Date.now() })
+      window.setTimeout(() => {
+        if (ended || recognitionRef.current?.obj !== recognition || stateRef.current.phase !== 'recording') return
+        ended = true
+        recognitionRef.current = null
+        dispatchVoice({ type: 'speech-end', now: Date.now() })
+      }, 1_000)
+    }
+    recognition.onend = () => {
+      if (ended) return
+      ended = true
+      if (recognitionRef.current?.obj !== recognition) return
+      recognitionRef.current = null
+      dispatchVoice({ type: 'speech-end', now: Date.now() })
+    }
+    recognitionRef.current = { gen, obj: recognition }
+    try {
+      recognition.start()
+    } catch {
+      recognitionRef.current = null
+      return false
+    }
+    if (epochRef.current !== epoch || stateRef.current.phase !== 'recording') {
+      releaseEngines()
+      return false
+    }
+    dispatchVoice({ type: 'speech-started', now: Date.now() })
+    return true
+  }
+
+  async function startAudio(gen: number, epoch: number): Promise<boolean> {
+    if (epochRef.current !== epoch || stateRef.current.phase !== 'recording') return false
+    if (!navigator.mediaDevices?.getUserMedia) return false
+    let stream: MediaStream
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+      })
+    } catch {
+      return false
+    }
+    if (epochRef.current !== epoch || stateRef.current.phase !== 'recording' || stateRef.current.audioGeneration !== gen) {
+      stream.getTracks().forEach((track) => track.stop())
+      return false
+    }
+    const track = stream.getAudioTracks()[0]
+    if (!track) {
+      stream.getTracks().forEach((item) => item.stop())
+      return false
+    }
+    streamRef.current = stream
+    audioUsedRef.current = true
+    track.addEventListener('ended', () => {
+      if (stateRef.current.phase === 'recording') dispatchVoice({ type: 'track-ended', now: Date.now() })
+    })
+    const chosen = pickAudioMime((mime) => MediaRecorder.isTypeSupported(mime))
+    mimeRef.current = (chosen || 'audio/mp4').split(';')[0] ?? 'audio/mp4'
+    let recorder: MediaRecorder
+    try {
+      recorder = chosen ? new MediaRecorder(stream, { mimeType: chosen }) : new MediaRecorder(stream)
+    } catch {
+      stream.getTracks().forEach((item) => item.stop())
+      streamRef.current = null
+      return false
+    }
+    if (recorder.mimeType) mimeRef.current = recorder.mimeType.split(';')[0] ?? mimeRef.current
+    const segment = segmentRef.current
+    chunkIndexRef.current = 0
+    recorder.ondataavailable = (event) => {
+      if (event.data.size === 0) return
+      const index = chunkIndexRef.current
+      chunkIndexRef.current += 1
+      chunkCountRef.current += 1
+      chunksRef.current = [...chunksRef.current, { segment, index, blob: event.data }]
+      setChunkCount(chunkCountRef.current)
+      void putVoiceChunk(voiceChunkKey(draftIdRef.current, segment, index), event.data)
+      finalChunkWait.current?.()
+    }
+    recorder.onerror = () => {
+      if (stateRef.current.phase === 'recording') dispatchVoice({ type: 'track-ended', now: Date.now() })
+    }
+    try {
+      recorder.start(VOICE_CHUNK_MS)
+    } catch {
+      try {
+        recorder.start()
+      } catch {
+        stream.getTracks().forEach((item) => item.stop())
+        streamRef.current = null
+        return false
+      }
+    }
+    const pump = window.setInterval(() => {
+      if (recorder.state === 'recording') {
+        try {
+          recorder.requestData()
+        } catch {
+          /* timeslice already delivers chunks on this browser */
+        }
+      }
+    }, VOICE_CHUNK_MS)
+    recorderRef.current = { gen, obj: recorder, pump }
+    setRecorderStatus('recording')
+    return true
+  }
+
+  function armEngines(epoch: number) {
+    if (epochRef.current !== epoch || stateRef.current.phase !== 'recording' || stateRef.current.transcriptStalled) return
+    const mode = voiceCaptureMode(recognitionCtor() != null)
+    if (mode === 'speech') {
+      const ok = startSpeech(stateRef.current.speechGeneration, epoch)
+      if (!ok && epochRef.current === epoch && stateRef.current.phase === 'recording') {
+        dispatchVoice({ type: 'speech-start-failed', now: Date.now(), error: 'InvalidStateError' })
+      }
+      return
+    }
+    void startAudio(stateRef.current.audioGeneration, epoch).then((ok) => {
+      if (ok || epochRef.current !== epoch || stateRef.current.phase !== 'recording') return
+      dispatchVoice({
+        type: 'audio-start-failed',
+        now: Date.now(),
+        reason: 'Microphone is unavailable. Your note is still on this phone.',
+      })
+    })
+  }
+
+  useEffect(() => {
+    stateRef.current = state
+    recoveryRef.current = recovery
+    hydratedRef.current = hydrated
+    jobsiteIdRef.current = activeJobsite?.id ?? null
+  })
 
   useEffect(() => {
     let cancelled = false
@@ -173,11 +359,6 @@ export function VoiceSheet() {
 
   useEffect(() => {
     const flush = () => {
-      try {
-        recorderRef.current?.obj.requestData()
-      } catch {
-        /* recorder already closed */
-      }
       void persistNow()
     }
     const onVisible = () => {
@@ -186,68 +367,43 @@ export function VoiceSheet() {
         return
       }
       if (stateRef.current.phase !== 'recording') return
+      if (voiceCaptureMode(recognitionCtor() != null) === 'speech') {
+        if (!recognitionRef.current) dispatchVoice({ type: 'speech-end', now: Date.now() })
+        return
+      }
       const track = streamRef.current?.getAudioTracks()[0]
       const recorder = recorderRef.current?.obj
       const dead = !track || track.readyState === 'ended' || !recorder || recorder.state === 'inactive'
-      if (dead) dispatch({ type: 'visible-audio-dead', now: Date.now() })
+      if (dead) dispatchVoice({ type: 'visible-audio-dead', now: Date.now() })
     }
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('pagehide', flush)
     return () => {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('pagehide', flush)
-      flush()
-      stopEngines()
     }
   }, [])
 
   useEffect(() => {
     if (state.phase === 'recording') return
-    stopEngines()
+    releaseEngines()
   }, [state.phase])
 
   useEffect(() => {
-    if (state.phase !== 'recording') return
-    let cancelled = false
+    if (state.phase !== 'recording' || state.transcriptStalled) return
+    const epoch = epochRef.current
     const speechGen = state.speechGeneration
-    const audioGen = state.audioGeneration
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        if (cancelled || stateRef.current.phase !== 'recording') return
-        if (recorderRef.current?.gen !== audioGen) {
-          const audioOk = await startAudio(audioGen)
-          if (cancelled || stateRef.current.audioGeneration !== audioGen || stateRef.current.phase !== 'recording') {
-            return
-          }
-          if (!audioOk) {
-            dispatch({
-              type: 'audio-start-failed',
-              now: Date.now(),
-              reason: 'Microphone is unavailable. Your note is still on this phone.',
-            })
-            return
-          }
-        }
-        if (cancelled || stateRef.current.transcriptStalled || !recognitionCtor()) return
-        if (recognitionRef.current?.gen === speechGen) return
-        const speechOk = startSpeech(speechGen)
-        if (!speechOk && stateRef.current.phase === 'recording') {
-          dispatch({ type: 'speech-start-failed', now: Date.now() })
-        }
-      })()
-    }, speechGen <= 1 && audioGen <= 1 ? 0 : VOICE_RESTART_DELAY_MS)
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [state.phase, state.speechGeneration, state.audioGeneration])
+    const delay =
+      speechGen <= 1 && state.speechStartFailures === 0 ? 0 : restartDelayMs(state.speechStartFailures)
+    const timer = window.setTimeout(() => armEngines(epoch), delay)
+    return () => window.clearTimeout(timer)
+  }, [state.phase, state.speechGeneration, state.speechStartFailures, state.transcriptStalled])
 
   useEffect(() => {
     if (state.phase !== 'recording') return
     const tick = window.setInterval(() => setNow(Date.now()), 250)
     const checkpoint = window.setInterval(() => {
-      const at = Date.now()
-      dispatch({ type: 'checkpoint', now: at })
+      dispatchVoice({ type: 'checkpoint', now: Date.now() })
     }, VOICE_AUTOSAVE_MS)
     return () => {
       window.clearInterval(tick)
@@ -268,150 +424,37 @@ export function VoiceSheet() {
     alerted.current = state.alert
   }, [state.alert])
 
-  useEffect(() => {
-    if (state.autoResumeToken === 0 || autoHandled.current === state.autoResumeToken) return
-    autoHandled.current = state.autoResumeToken
-    dispatch({ type: 'resume', now: Date.now() })
-  }, [state.autoResumeToken])
-
-  async function startAudio(gen: number): Promise<boolean> {
-    stopAudio()
-    if (!navigator.mediaDevices?.getUserMedia) return false
-    let stream: MediaStream
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
-      })
-    } catch {
-      return false
-    }
-    if (stateRef.current.phase !== 'recording' || stateRef.current.audioGeneration !== gen) {
-      stream.getTracks().forEach((track) => track.stop())
-      return false
-    }
-    const track = stream.getAudioTracks()[0]
-    if (!track) {
-      stream.getTracks().forEach((item) => item.stop())
-      return false
-    }
-    streamRef.current = stream
-    let muteTimer = 0
-    track.addEventListener('ended', () => dispatch({ type: 'track-ended', now: Date.now() }))
-    track.addEventListener('mute', () => {
-      window.clearTimeout(muteTimer)
-      muteTimer = window.setTimeout(() => {
-        if (track.muted) dispatch({ type: 'track-ended', now: Date.now() })
-      }, 1200)
-    })
-    track.addEventListener('unmute', () => window.clearTimeout(muteTimer))
-
-    const chosen = pickAudioMime((mime) => MediaRecorder.isTypeSupported(mime))
-    mimeRef.current = chosen || 'audio/mp4'
-    let recorder: MediaRecorder
-    try {
-      recorder = chosen ? new MediaRecorder(stream, { mimeType: chosen }) : new MediaRecorder(stream)
-    } catch {
-      stream.getTracks().forEach((item) => item.stop())
-      streamRef.current = null
-      return false
-    }
-    if (recorder.mimeType) mimeRef.current = recorder.mimeType
-    const segment = segmentRef.current
-    chunkIndexRef.current = 0
-    recorder.ondataavailable = (event) => {
-      if (event.data.size === 0) return
-      const index = chunkIndexRef.current
-      chunkIndexRef.current += 1
-      chunkCountRef.current += 1
-      chunksRef.current = [...chunksRef.current, { segment, index, blob: event.data }]
-      setChunkCount(chunkCountRef.current)
-      void putVoiceChunk(voiceChunkKey(draftIdRef.current, segment, index), event.data)
-    }
-    recorder.onerror = () => dispatch({ type: 'track-ended', now: Date.now() })
-    let advanced = false
-    const advance = () => {
-      if (advanced) return
-      advanced = true
-      if (segmentRef.current === segment) segmentRef.current = segment + 1
-      chunkIndexRef.current = 0
-    }
-    recorder.onstop = () => {
-      advance()
-      if (recorderRef.current?.obj === recorder && stateRef.current.phase === 'recording') {
-        dispatch({ type: 'track-ended', now: Date.now() })
-      }
-    }
-    try {
-      recorder.start(VOICE_CHUNK_MS)
-    } catch {
-      try {
-        recorder.start()
-      } catch {
-        stream.getTracks().forEach((item) => item.stop())
-        streamRef.current = null
-        return false
-      }
-    }
-    const pump = window.setInterval(() => {
-      if (recorder.state === 'recording') {
-        try {
-          recorder.requestData()
-        } catch {
-          /* timeslice already covers this browser */
-        }
-      }
-    }, VOICE_CHUNK_MS)
-    recorderRef.current = { gen, obj: recorder, pump, advance }
-    return true
-  }
-
-  function startSpeech(gen: number): boolean {
-    const Ctor = recognitionCtor()
-    if (!Ctor) return true
-    stopRecognition()
-    const recognition = new Ctor()
-    recognition.lang = brand.speechLang
-    recognition.continuous = true
-    recognition.interimResults = true
-    recognition.onresult = (event) => {
-      let next = ''
-      for (let index = 0; index < event.results.length; index += 1) {
-        next += event.results[index]?.[0]?.transcript ?? ''
-      }
-      dispatch({ type: 'result', text: next })
-    }
-    recognition.onerror = (event) => {
-      dispatch({ type: 'speech-error', error: event.error ?? '', now: Date.now() })
-    }
-    recognition.onend = () => {
-      const stillCurrent = recognitionRef.current?.obj === recognition
-      if (!stillCurrent) return
-      recognitionRef.current = null
-      dispatch({ type: 'speech-end', now: Date.now() })
-    }
-    recognitionRef.current = { gen, obj: recognition }
-    try {
-      recognition.start()
-      return true
-    } catch {
-      recognitionRef.current = null
-      return false
-    }
-  }
-
   function begin() {
     if (!draftIdRef.current) draftIdRef.current = crypto.randomUUID()
-    dispatch({ type: 'start', now: Date.now() })
+    epochRef.current += 1
+    dispatchVoice({ type: 'start', now: Date.now() })
+    armEngines(epochRef.current)
   }
 
   function pause() {
-    dispatch({ type: 'pause', now: Date.now() })
+    if (stateRef.current.phase !== 'recording') return
+    epochRef.current += 1
+    dispatchVoice({ type: 'pause', now: Date.now() })
+    releaseEngines()
+    void persistNow()
   }
 
   function resume() {
+    if (stateRef.current.phase === 'recording') return
     if (!draftIdRef.current) draftIdRef.current = crypto.randomUUID()
+    epochRef.current += 1
+    dispatchVoice({ type: 'resume', now: Date.now() })
+    armEngines(epochRef.current)
+  }
+
+  function leave() {
+    epochRef.current += 1
     const at = Date.now()
-    dispatch({ type: stateRef.current.phase === 'idle' ? 'start' : 'resume', now: at })
+    if (stateRef.current.phase === 'recording') dispatchVoice({ type: 'pause', now: at })
+    releaseEngines()
+    savingRef.current = false
+    void persistNow(stateRef.current, at)
+    closeOverlay()
   }
 
   async function restore() {
@@ -423,7 +466,7 @@ export function VoiceSheet() {
     chunksRef.current = await listVoiceChunks(draft.id)
     chunkCountRef.current = Math.max(draft.chunkCount, chunksRef.current.length)
     setChunkCount(chunkCountRef.current)
-    dispatch({ type: 'restore', draft })
+    dispatchVoice({ type: 'restore', draft })
     setRecovery(null)
   }
 
@@ -436,52 +479,82 @@ export function VoiceSheet() {
     chunkIndexRef.current = 0
     segmentRef.current = 0
     draftIdRef.current = crypto.randomUUID()
-    dispatch({ type: 'reset' })
+    dispatchVoice({ type: 'reset' })
     await clearVoiceDraft()
     if (id) await clearVoiceChunks(id)
   }
 
-  async function stopAndSave() {
-    const at = Date.now()
-    const snapshot =
-      stateRef.current.phase === 'recording' ? reduceVoice(stateRef.current, { type: 'pause', now: at }) : stateRef.current
-    if (stateRef.current.phase === 'recording') dispatch({ type: 'pause', now: at })
-    try {
-      recorderRef.current?.obj.requestData()
-    } catch {
-      /* already inactive */
-    }
-    await new Promise((resolve) => window.setTimeout(resolve, 120))
-    const text = displayTranscript(snapshot)
+  async function completeSave(text: string, epoch: number) {
+    const chunks = await settleTeardown(
+      new Promise<VoiceChunk[]>((resolve) => {
+        if (!audioUsedRef.current) {
+          resolve(chunksRef.current)
+          return
+        }
+        finalChunkWait.current = () => resolve(chunksRef.current)
+      }),
+      audioUsedRef.current ? VOICE_TEARDOWN_TIMEOUT_MS : 0,
+      chunksRef.current,
+    )
+    if (epochRef.current !== epoch) return
     const mime = mimeRef.current || 'audio/mp4'
-    const attachments = assembleSegments(chunksRef.current, mime).map((blob) => ({
-      blob,
-      mimeType: blob.type || mime,
-    }))
+    const attachments = assembleSegments(chunks, mime)
+      .filter((blob) => blob.size > 0)
+      .map((blob) => ({ blob, mimeType: blob.type || mime }))
     savingRef.current = true
-    const saved = await saveNote(text, attachments)
-    savingRef.current = false
+    let saved = false
+    try {
+      saved = await saveNote(text, attachments)
+    } finally {
+      savingRef.current = false
+    }
+    if (epochRef.current !== epoch) return
     if (!saved) {
-      await persistNow(snapshot, at)
+      void persistNow(stateRef.current, Date.now())
       return
     }
     const id = draftIdRef.current
     await clearVoiceDraft()
     if (id) await clearVoiceChunks(id)
+    if (epochRef.current !== epoch) return
     chunksRef.current = []
     chunkCountRef.current = 0
     setChunkCount(0)
     chunkIndexRef.current = 0
     segmentRef.current = 0
     mimeRef.current = ''
+    audioUsedRef.current = false
     draftIdRef.current = crypto.randomUUID()
-    dispatch({ type: 'reset' })
+    dispatchVoice({ type: 'reset' })
+  }
+
+  function stopAndSave() {
+    epochRef.current += 1
+    const epoch = epochRef.current
+    const at = Date.now()
+    if (stateRef.current.phase === 'recording') dispatchVoice({ type: 'pause', now: at })
+    releaseEngines()
+    const text = displayTranscript(stateRef.current)
+    void completeSave(text, epoch)
+  }
+
+  function tapTimer() {
+    const at = Date.now()
+    const previous = debugTaps.current
+    const count = at - previous.at > 2_000 ? 1 : previous.count + 1
+    debugTaps.current = { count, at }
+    if (count >= 5) {
+      debugTaps.current = { count: 0, at: 0 }
+      setDebugOn((open) => !open)
+    }
   }
 
   const text = displayTranscript(state)
+  const lockedText = finalTranscript(state)
   const shownMs = elapsedActiveMs(state, now)
   const recording = state.phase === 'recording'
   const sessionOpen = state.phase !== 'idle' || shownMs > 0 || text.trim().length > 0
+  const speechMode = voiceCaptureMode(recognitionCtor() != null) === 'speech'
   const canSave =
     text.trim().length > 0 ||
     chunkCount > 0 ||
@@ -492,13 +565,13 @@ export function VoiceSheet() {
   return (
     <Sheet
       title="Jobsite note"
-      onBack={closeOverlay}
+      onBack={leave}
       footer={
         <button
           type="button"
           data-testid="save-note"
           disabled={!canSave || !activeJobsite || Boolean(recovery)}
-          onClick={() => void stopAndSave()}
+          onClick={stopAndSave}
           className="pressable min-h-12 w-full rounded-2xl bg-[var(--nc-gold)] text-[16px] font-semibold text-[var(--nc-gold-ink)] disabled:opacity-50"
         >
           {recording || state.phase === 'paused' || state.phase === 'interrupted' ? 'Stop / Save' : 'Save to Jobsite Notes'}
@@ -547,7 +620,9 @@ export function VoiceSheet() {
           data-testid="recording-interrupted"
           className="mt-4 rounded-2xl border border-[var(--nc-danger)] bg-[var(--nc-card)] px-3.5 py-3"
         >
-          <p className="text-[16px] font-semibold">Recording stopped</p>
+          <p className="text-[16px] font-semibold">
+            {state.transcriptStalled ? 'Live transcript unavailable' : 'Recording stopped'}
+          </p>
           <p className="mt-1 text-[13px] leading-snug text-[var(--nc-muted)]">{state.interruptedReason}</p>
           <button
             type="button"
@@ -568,11 +643,34 @@ export function VoiceSheet() {
                 className={`h-3 w-3 rounded-full ${recording ? 'bg-[var(--nc-danger)]' : 'bg-[var(--nc-line)]'}`}
                 aria-hidden
               />
-              <p data-testid="record-timer" className="text-[40px] leading-none font-semibold tabular-nums text-[var(--nc-gold)]">
+              <button
+                type="button"
+                data-testid="record-timer"
+                onClick={tapTimer}
+                className="text-[40px] leading-none font-semibold tabular-nums text-[var(--nc-gold)]"
+              >
                 {formatRecordedTime(shownMs)}
-              </p>
-              <span className="text-[13px] text-[var(--nc-muted)]">{recording ? 'Recording' : state.phase === 'paused' ? 'Paused' : 'Stopped'}</span>
+              </button>
+              <span className="text-[13px] text-[var(--nc-muted)]" data-testid="listening">
+                {recording && speechMode && state.recognizerStatus !== 'stopped'
+                  ? 'Listening…'
+                  : recording
+                    ? 'Recording'
+                    : state.phase === 'paused'
+                      ? 'Paused'
+                      : 'Stopped'}
+              </span>
             </div>
+          )}
+          {debugOn && (
+            <p data-testid="voice-debug" className="mt-2 font-mono text-[11px] leading-snug text-[var(--nc-muted)]">
+              {voiceDebugLine({
+                recognizer: state.recognizerStatus,
+                restarts: state.restartCount,
+                lastError: state.lastSpeechError,
+                recorder: state.phase === 'recording' ? recorderStatus : 'off',
+              })}
+            </p>
           )}
 
           {state.phase === 'idle' ? (
@@ -610,14 +708,13 @@ export function VoiceSheet() {
             </div>
           )}
 
-          {!recognitionCtor() && (
+          {speechMode ? (
+            <p className="mt-3 text-[13px] leading-snug text-[var(--nc-muted)]">
+              Live transcript uses the microphone. Audio backup stays off so the words can appear on this iPhone.
+            </p>
+          ) : (
             <p className="mt-3 text-[13px] leading-snug text-[var(--nc-muted)]">
               Live transcript isn’t available in this browser. Audio still records, and you can type the note.
-            </p>
-          )}
-          {state.transcriptStalled && recording && (
-            <p className="mt-3 text-[13px] leading-snug text-[var(--nc-warn)]">
-              Live transcript paused. Audio is still recording.
             </p>
           )}
         </>
@@ -626,14 +723,24 @@ export function VoiceSheet() {
       <label className="mt-4 block text-[13px] font-medium text-[var(--nc-muted)]" htmlFor="note-text">
         Note
       </label>
+      {recording && speechMode && (
+        <p
+          className="mt-1.5 text-[16px] leading-snug text-[var(--nc-muted)]"
+          data-testid="interim-transcript"
+          role="status"
+          aria-live="polite"
+        >
+          {state.interimText.trim() ? state.interimText.trim() : 'Listening…'}
+        </p>
+      )}
       <textarea
         id="note-text"
         data-testid="note-text"
-        value={recovery ? recovery.text : text}
+        value={recovery ? recovery.text : lockedText}
         readOnly={Boolean(recovery)}
-        onChange={(event) => dispatch({ type: 'edit', text: event.target.value })}
+        onChange={(event) => dispatchVoice({ type: 'edit', text: event.target.value })}
         rows={6}
-        placeholder="What should the office know?"
+        placeholder={recording ? '' : 'What should the office know?'}
         className="mt-1.5 w-full resize-none rounded-xl border border-[var(--nc-line)] bg-[var(--nc-card)] px-3 py-3 text-[var(--nc-text)] outline-none placeholder:text-[var(--nc-muted)] focus:border-[var(--nc-gold)]"
       />
     </Sheet>

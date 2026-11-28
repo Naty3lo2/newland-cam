@@ -8,18 +8,68 @@
  * starts another session until the user pauses or stops.
  *
  * iOS still will not run the microphone while Safari is backgrounded or the
- * screen is locked. Coming back to the page checks the track and asks for a
- * resume. That limit is the platform, not a timer in this file.
+ * screen is locked. A burst of failed restarts stops itself and asks for
+ * Resume, instead of calling start() in a loop.
+ *
+ * Live transcript does not share the mic with MediaRecorder. On iPhone Safari
+ * that pairing ends recognition immediately and the restart loop locks the page.
  */
 
 export const VOICE_AUTOSAVE_MS = 3000
-export const VOICE_RESTART_DELAY_MS = 250
 export const VOICE_CHUNK_MS = 4000
 /** Soft ceiling so a forgotten mic pauses instead of running all day. Resume continues. */
 export const VOICE_ACTIVE_LIMIT_MS = 60 * 60 * 1000
-export const VOICE_RAPID_INTERRUPT_MS = 2000
+export const VOICE_RAPID_RESTART_WINDOW_MS = 12_000
+/** A session that ends sooner than this, with no words, counts as a failed restart. */
+export const VOICE_HEALTHY_SESSION_MS = 2_000
+export const VOICE_MAX_SPEECH_FAILURES = 5
+/** Never wait longer than this for MediaRecorder.onstop. Save the chunks already in hand. */
+export const VOICE_TEARDOWN_TIMEOUT_MS = 1_500
 
 const FATAL_SPEECH_ERRORS = new Set(['not-allowed', 'service-not-allowed'])
+
+/**
+ * iOS Safari cannot run webkitSpeechRecognition and getUserMedia/MediaRecorder
+ * on the microphone at the same time. Recognition ends immediately, start()
+ * throws, and a tight restart loop freezes Pause and Stop. Live transcript
+ * wins: audio recording is only used when speech recognition does not exist.
+ */
+export function voiceCaptureMode(hasSpeechRecognition: boolean): 'speech' | 'audio' {
+  return hasSpeechRecognition ? 'speech' : 'audio'
+}
+
+export function restartDelayMs(consecutiveFailures: number): number {
+  if (consecutiveFailures <= 0) return 300
+  const steps = [400, 800, 1_600, 3_200, 5_000]
+  return steps[Math.min(consecutiveFailures - 1, steps.length - 1)] ?? 5_000
+}
+
+export function voiceDebugLine(input: {
+  recognizer: string
+  restarts: number
+  lastError: string | null
+  recorder: string
+}): string {
+  return `recognizer ${input.recognizer} · restarts ${input.restarts} · last ${input.lastError || 'none'} · recorder ${input.recorder}`
+}
+
+/** Resolves with the pending value, or with `fallback` if it does not finish in time. */
+export function settleTeardown<T>(pending: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (value: T) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(fallback), timeoutMs)
+    pending.then(
+      (value) => finish(value),
+      () => finish(fallback),
+    )
+  })
+}
 
 export type VoicePhase = 'idle' | 'recording' | 'paused' | 'interrupted'
 
@@ -27,7 +77,10 @@ export type VoiceState = {
   phase: VoicePhase
   captureWanted: boolean
   committed: string
+  /** Final words from the current SpeechRecognition session. */
   sessionText: string
+  /** Hypothesis Safari has heard but not locked in yet. Shown immediately, in grey. */
+  interimText: string
   /** Recognition cumulative text at the moment the user edited the note. */
   editedFrom: string | null
   elapsedMs: number
@@ -39,8 +92,11 @@ export type VoiceState = {
   transcriptStalled: boolean
   lastSpeechError: string | null
   alert: boolean
-  autoResumeToken: number
-  lastInterruptAt: number | null
+  /** When the current SpeechRecognition.start() succeeded. */
+  sessionStartedAt: number | null
+  restartCount: number
+  rapidRestartAts: number[]
+  recognizerStatus: 'off' | 'starting' | 'running' | 'stopped'
 }
 
 export type VoiceEvent =
@@ -50,10 +106,11 @@ export type VoiceEvent =
   | { type: 'stop'; now: number }
   | { type: 'reset' }
   | { type: 'edit'; text: string }
-  | { type: 'result'; text: string }
+  | { type: 'result'; text: string; interim?: string }
+  | { type: 'speech-started'; now: number }
   | { type: 'speech-end'; now: number }
   | { type: 'speech-error'; error: string; now: number }
-  | { type: 'speech-start-failed'; now: number }
+  | { type: 'speech-start-failed'; now: number; error?: string }
   | { type: 'track-ended'; now: number }
   | { type: 'permission-lost'; now: number }
   | { type: 'audio-start-failed'; now: number; reason: string }
@@ -81,6 +138,7 @@ export function initialVoiceState(): VoiceState {
     captureWanted: false,
     committed: '',
     sessionText: '',
+    interimText: '',
     editedFrom: null,
     elapsedMs: 0,
     segmentStartedAt: null,
@@ -91,8 +149,10 @@ export function initialVoiceState(): VoiceState {
     transcriptStalled: false,
     lastSpeechError: null,
     alert: false,
-    autoResumeToken: 0,
-    lastInterruptAt: null,
+    sessionStartedAt: null,
+    restartCount: 0,
+    rapidRestartAts: [],
+    recognizerStatus: 'off',
   }
 }
 
@@ -144,8 +204,18 @@ function stripRecognizedPrefix(full: string, prefix: string): string {
   return normalizedFull
 }
 
-export function displayTranscript(state: VoiceState): string {
+/** Words already locked in. Interim hypotheses stay out of this string. */
+export function finalTranscript(state: VoiceState): string {
   return mergeTranscript(state.committed, state.sessionText)
+}
+
+/** Locked-in words plus the live hypothesis, for save and recovery. */
+export function displayTranscript(state: VoiceState): string {
+  return mergeTranscript(finalTranscript(state), state.interimText)
+}
+
+export function showListening(state: VoiceState): boolean {
+  return state.phase === 'recording' && !state.transcriptStalled
 }
 
 function commitSession(state: VoiceState): VoiceState {
@@ -153,6 +223,7 @@ function commitSession(state: VoiceState): VoiceState {
     ...state,
     committed: displayTranscript(state),
     sessionText: '',
+    interimText: '',
     editedFrom: null,
   }
 }
@@ -181,6 +252,9 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         transcriptStalled: false,
         speechStartFailures: 0,
         lastSpeechError: null,
+        rapidRestartAts: [],
+        sessionStartedAt: null,
+        recognizerStatus: 'starting',
         speechGeneration: state.speechGeneration + 1,
         audioGeneration: state.audioGeneration + 1,
       }
@@ -193,6 +267,8 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         captureWanted: true,
         alert: false,
         lastSpeechError: null,
+        sessionStartedAt: null,
+        recognizerStatus: 'stopped',
       }
     }
     case 'resume': {
@@ -207,6 +283,9 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         transcriptStalled: false,
         speechStartFailures: 0,
         lastSpeechError: null,
+        rapidRestartAts: [],
+        sessionStartedAt: null,
+        recognizerStatus: 'starting',
         speechGeneration: state.speechGeneration + 1,
         audioGeneration: state.audioGeneration + 1,
       }
@@ -218,22 +297,34 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         captureWanted: false,
         alert: false,
         lastSpeechError: null,
+        sessionStartedAt: null,
+        recognizerStatus: 'stopped',
       }
     case 'edit':
       return {
         ...state,
         committed: event.text,
         sessionText: '',
+        interimText: '',
         editedFrom: state.sessionText,
       }
     case 'result': {
       if (state.phase !== 'recording') return state
       const sessionText =
         state.editedFrom != null ? stripRecognizedPrefix(event.text, state.editedFrom) : event.text
-      return { ...state, sessionText }
+      return { ...state, sessionText, interimText: event.interim ?? '' }
+    }
+    case 'speech-started': {
+      if (state.phase !== 'recording') return state
+      return {
+        ...state,
+        sessionStartedAt: event.now,
+        recognizerStatus: 'running',
+        lastSpeechError: null,
+      }
     }
     case 'speech-error': {
-      if (state.phase !== 'recording') return { ...state, lastSpeechError: null }
+      if (state.phase !== 'recording') return { ...state, lastSpeechError: event.error, recognizerStatus: 'stopped' }
       if (FATAL_SPEECH_ERRORS.has(event.error)) {
         return {
           ...freezeElapsed(state, event.now),
@@ -241,13 +332,16 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
           interruptedReason: 'Microphone permission was blocked. Your note is still on this phone.',
           alert: true,
           lastSpeechError: event.error,
+          sessionStartedAt: null,
+          recognizerStatus: 'stopped',
+          transcriptStalled: true,
         }
       }
       return { ...state, lastSpeechError: event.error }
     }
     case 'speech-end': {
-      if (state.phase !== 'recording' || !state.captureWanted) {
-        return { ...commitSession(state), lastSpeechError: null }
+      if (state.phase !== 'recording' || !state.captureWanted || state.transcriptStalled) {
+        return { ...commitSession(state), lastSpeechError: null, sessionStartedAt: null, recognizerStatus: 'stopped' }
       }
       if (state.lastSpeechError && FATAL_SPEECH_ERRORS.has(state.lastSpeechError)) {
         return {
@@ -255,31 +349,36 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
           phase: 'interrupted',
           alert: true,
           lastSpeechError: null,
+          sessionStartedAt: null,
+          recognizerStatus: 'stopped',
+          transcriptStalled: true,
           interruptedReason:
             state.interruptedReason ?? 'Microphone permission was blocked. Your note is still on this phone.',
         }
       }
-      if (state.transcriptStalled) {
-        return { ...commitSession(state), lastSpeechError: null }
+      const produced = state.sessionText.trim().length > 0 || state.interimText.trim().length > 0
+      const duration = state.sessionStartedAt == null ? 0 : Math.max(0, event.now - state.sessionStartedAt)
+      const healthy = produced || duration >= VOICE_HEALTHY_SESSION_MS
+      const committed = commitSession(state)
+      if (!healthy) {
+        return noteSpeechFailure(committed, event.now, state.lastSpeechError || 'ended')
       }
       return {
-        ...commitSession(state),
+        ...committed,
         lastSpeechError: null,
         speechStartFailures: 0,
+        rapidRestartAts: [],
+        sessionStartedAt: null,
+        recognizerStatus: 'starting',
+        restartCount: state.restartCount + 1,
         speechGeneration: state.speechGeneration + 1,
       }
     }
     case 'speech-start-failed': {
-      if (state.phase !== 'recording') return state
-      const speechStartFailures = state.speechStartFailures + 1
-      if (speechStartFailures >= 3) {
-        return { ...commitSession(state), speechStartFailures, transcriptStalled: true }
+      if (state.phase !== 'recording' || state.transcriptStalled) {
+        return { ...state, recognizerStatus: 'stopped', lastSpeechError: event.error ?? state.lastSpeechError }
       }
-      return {
-        ...state,
-        speechStartFailures,
-        speechGeneration: state.speechGeneration + 1,
-      }
+      return noteSpeechFailure(state, event.now, event.error || 'InvalidStateError')
     }
     case 'track-ended':
     case 'visible-audio-dead':
@@ -290,7 +389,8 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         phase: 'interrupted',
         interruptedReason: 'Microphone permission was revoked. Your note is still on this phone.',
         alert: true,
-        lastInterruptAt: event.now,
+        sessionStartedAt: null,
+        recognizerStatus: 'stopped',
       }
     case 'audio-start-failed':
       return {
@@ -298,7 +398,8 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         phase: 'interrupted',
         interruptedReason: event.reason,
         alert: true,
-        lastInterruptAt: event.now,
+        sessionStartedAt: null,
+        recognizerStatus: 'stopped',
       }
     case 'checkpoint': {
       if (state.phase !== 'recording' || state.segmentStartedAt == null) return state
@@ -326,26 +427,56 @@ function hitLimit(state: VoiceState, now: number): VoiceState {
   }
 }
 
-function interruptAudio(state: VoiceState, now: number, reason: string): VoiceState {
-  if (state.phase !== 'recording') return state
-  const rapid = state.lastInterruptAt != null && now - state.lastInterruptAt < VOICE_RAPID_INTERRUPT_MS
-  const frozen = freezeElapsed(state, now)
-  if (rapid) {
+function rememberRapid(ats: readonly number[], now: number): number[] {
+  return [...ats, now].filter((stamp) => now - stamp <= VOICE_RAPID_RESTART_WINDOW_MS).slice(-12)
+}
+
+/**
+ * Count a failed start or an instant empty onend. A few are retried with
+ * backoff. A burst stops the loop and asks the user to resume, so Pause and
+ * Stop cannot be starved by recognition.start().
+ */
+function noteSpeechFailure(state: VoiceState, now: number, error: string): VoiceState {
+  const speechStartFailures = state.speechStartFailures + 1
+  const rapidRestartAts = rememberRapid(state.rapidRestartAts, now)
+  const exhausted =
+    speechStartFailures >= VOICE_MAX_SPEECH_FAILURES || rapidRestartAts.length >= VOICE_MAX_SPEECH_FAILURES
+  if (exhausted) {
     return {
-      ...frozen,
+      ...freezeElapsed(state, now),
       phase: 'interrupted',
-      interruptedReason: reason,
+      captureWanted: true,
       alert: true,
-      lastInterruptAt: now,
+      transcriptStalled: true,
+      speechStartFailures,
+      rapidRestartAts,
+      lastSpeechError: error,
+      sessionStartedAt: null,
+      recognizerStatus: 'stopped',
+      interruptedReason: 'Live transcript stopped. Tap Resume recording.',
     }
   }
   return {
-    ...frozen,
+    ...state,
+    speechStartFailures,
+    rapidRestartAts,
+    lastSpeechError: error,
+    sessionStartedAt: null,
+    recognizerStatus: 'starting',
+    restartCount: state.restartCount + 1,
+    speechGeneration: state.speechGeneration + 1,
+  }
+}
+
+function interruptAudio(state: VoiceState, now: number, reason: string): VoiceState {
+  if (state.phase !== 'recording') return state
+  return {
+    ...freezeElapsed(state, now),
     phase: 'interrupted',
     interruptedReason: reason,
-    alert: false,
-    autoResumeToken: state.autoResumeToken + 1,
-    lastInterruptAt: now,
+    alert: true,
+    sessionStartedAt: null,
+    recognizerStatus: 'stopped',
   }
 }
 
