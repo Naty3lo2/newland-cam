@@ -66,9 +66,8 @@ export function JobFolderSheet() {
       }
     }
     if (result.failed.length > 0) {
-      setFileMessage(
-        `Moved ${result.trashed} to Drive trash. ${result.failed.length} could not be trashed. Drive only lets this app trash files it created.`,
-      )
+      const why = [...new Set(result.failed)].join(' ')
+      setFileMessage(result.trashed > 0 ? `Moved ${result.trashed} to Drive trash. ${why}` : why)
       return
     }
     if (result.trashed > 0) {
@@ -76,7 +75,8 @@ export function JobFolderSheet() {
     }
   }
 
-  const allSelected = files.length > 0 && selected.length === files.length
+  const owned = files.filter((file) => file.createdByApp)
+  const allSelected = owned.length > 0 && owned.every((file) => selected.includes(file.id))
 
   return (
     <Sheet title={jobsite?.name ?? 'Job'} onBack={closeOverlay}>
@@ -130,30 +130,44 @@ export function JobFolderSheet() {
       )}
       {files.length > 0 && (
         <>
-          <label className="mt-2 flex min-h-11 items-center gap-2 text-[14px]">
-            <input
-              type="checkbox"
-              checked={allSelected}
-              onChange={() => setSelected(allSelected ? [] : files.map((file) => file.id))}
-            />
-            Select all
-          </label>
+          {owned.length > 0 && (
+            <label className="mt-2 flex min-h-11 items-center gap-2 text-[14px]">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={() => setSelected(allSelected ? [] : owned.map((file) => file.id))}
+              />
+              Select all Newland Cam files
+            </label>
+          )}
           <ul className="mt-1 flex flex-col gap-1">
             {files.map((file) => (
               <li key={file.id}>
-                <label className="flex min-h-11 items-center gap-2 rounded-xl bg-[var(--nc-card)] px-3 py-2 text-[14px]">
-                  <input
-                    type="checkbox"
-                    checked={selected.includes(file.id)}
-                    onChange={() => toggle(file.id)}
-                  />
-                  <span className="min-w-0 flex-1">
+                {file.createdByApp ? (
+                  <label className="flex min-h-11 items-center gap-2 rounded-xl bg-[var(--nc-card)] px-3 py-2 text-[14px]">
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(file.id)}
+                      onChange={() => toggle(file.id)}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{file.name}</span>
+                      {file.folderName && (
+                        <span className="block truncate text-[12px] text-[var(--nc-muted)]">{file.folderName}</span>
+                      )}
+                    </span>
+                  </label>
+                ) : (
+                  <div className="rounded-xl bg-[var(--nc-card)] px-3 py-2 text-[14px]" data-testid="foreign-drive-file">
                     <span className="block truncate">{file.name}</span>
                     {file.folderName && (
                       <span className="block truncate text-[12px] text-[var(--nc-muted)]">{file.folderName}</span>
                     )}
-                  </span>
-                </label>
+                    <span className="mt-1 block text-[12px] leading-snug text-[var(--nc-muted)]">
+                      Not created by Newland Cam - manage in Google Drive
+                    </span>
+                  </div>
+                )}
               </li>
             ))}
           </ul>

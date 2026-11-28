@@ -20,7 +20,7 @@ import { buildNoteAudioFilename, formatLocalStamp } from '../lib/filename'
 import { mergeDriveJobsites } from '../lib/mergeJobsites'
 import { jobNamePool, findSimilarJob } from '../lib/jobName'
 import { cleanFolderName, normalizeName } from '../lib/normalize'
-import { classifyUploadError, DriveAuthError, DriveRequestError } from '../lib/queuePolicy'
+import { classifyUploadError, DriveAuthError } from '../lib/queuePolicy'
 import { sendToDrive } from '../lib/sendToDrive'
 import { connectionBanner } from '../lib/connection'
 import { allowedEmails, driveConfigured } from '../lib/env'
@@ -1017,13 +1017,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         await drive.trashFile(id)
         trashed += 1
       } catch (error) {
-        const detail =
-          error instanceof DriveRequestError && (error.status === 403 || error.status === 404)
-            ? 'Drive only lets this app trash files it created.'
-            : error instanceof Error
-              ? error.message
-              : 'Could not trash that file.'
-        failed.push(detail)
+        failed.push(error instanceof Error ? error.message : 'Could not trash that file.')
       }
     }
     return { trashed, failed }

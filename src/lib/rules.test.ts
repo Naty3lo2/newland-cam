@@ -286,6 +286,9 @@ describe('filenames, tags, and drive metadata', () => {
     const props = dated.appProperties as Record<string, string>
     expect(props.contentHash).toHaveLength(64)
     expect(props.jobsiteFolderId).toBe('jobsite-folder')
+    expect(props.createdBy).toBe('newland-cam')
+    expect(props.appVersion).toBe('1.0.0')
+    expect(props.source).toBe('newland-cam')
   })
 
   it('dedupes per jobsite, not globally', () => {

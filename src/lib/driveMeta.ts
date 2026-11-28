@@ -1,6 +1,45 @@
 import { brand, type Tag } from '../config/brand'
 import type { UploadMeta } from '../types'
 
+/** Private Drive appProperties. Only this OAuth client can read the values it wrote. */
+export const DRIVE_CREATED_BY = 'newland-cam'
+export const DRIVE_APP_VERSION = '1.0.0'
+export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder'
+
+export function newlandDriveStamp(extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    ...extra,
+    createdBy: DRIVE_CREATED_BY,
+    appVersion: DRIVE_APP_VERSION,
+    source: DRIVE_CREATED_BY,
+  }
+}
+
+/** True only for a non-folder file this app stamped with createdBy. */
+export function isNewlandCreatedFile(file: {
+  mimeType?: string | null
+  appProperties?: Record<string, string> | null
+}): boolean {
+  if (!file.mimeType || file.mimeType === DRIVE_FOLDER_MIME) return false
+  return file.appProperties?.createdBy === DRIVE_CREATED_BY
+}
+
+/**
+ * Older uploads from this app have private appProperties (source, content hash,
+ * jobsite folder) but no createdBy. That combination is not a filename guess:
+ * another client cannot write appProperties this app can read.
+ */
+export function hasLegacyNewlandProof(file: {
+  mimeType?: string | null
+  appProperties?: Record<string, string> | null
+}): boolean {
+  if (!file.mimeType || file.mimeType === DRIVE_FOLDER_MIME) return false
+  if (file.appProperties?.createdBy === DRIVE_CREATED_BY) return false
+  const props = file.appProperties
+  if (!props) return false
+  return props.source === DRIVE_CREATED_BY && /^[a-f0-9]{64}$/i.test(props.contentHash ?? '') && Boolean(props.jobsiteFolderId)
+}
+
 export function photoFolderNames(root: string, jobs: string, jobsite: string, tag: string): string[] {
   return [root, jobs, jobsite, tag]
 }
@@ -99,13 +138,12 @@ export function driveFileMetadata(
   parents: readonly string[],
   jobsiteFolderId: string,
 ): Record<string, unknown> {
-  const appProperties: Record<string, string> = {
+  const appProperties = newlandDriveStamp({
     contentHash: item.contentHash,
     jobsiteFolderId,
     capturedAt: item.capturedAtIso ?? item.capturedAtLocal,
-    source: brand.storageKey,
     kind: item.kind,
-  }
+  })
   if (item.kind === 'photo') appProperties.tag = item.tag
   if (item.latitude != null && item.longitude != null) {
     appProperties.gps = `${item.latitude},${item.longitude}`

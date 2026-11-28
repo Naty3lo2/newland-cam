@@ -1,7 +1,12 @@
 import { brand } from '../config/brand'
 import { companyDriveRoot } from './env'
 import {
+  DRIVE_APP_VERSION,
+  DRIVE_CREATED_BY,
+  DRIVE_FOLDER_MIME,
   driveFileMetadata,
+  hasLegacyNewlandProof,
+  isNewlandCreatedFile,
   metadataWithoutModifiedTime,
   pickRootFolder,
 } from './driveMeta'
@@ -9,7 +14,7 @@ import { DriveAuthError, DriveRequestError, NetworkError } from './queuePolicy'
 import { chooseExistingFolder, cleanFolderName, driveNameSearchToken, escapeDriveQuery, normalizeName } from './normalize'
 import type { UploadMeta } from '../types'
 
-const FOLDER_MIME = 'application/vnd.google-apps.folder'
+const FOLDER_MIME = DRIVE_FOLDER_MIME
 const FILES = 'https://www.googleapis.com/drive/v3/files'
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files'
 
@@ -20,6 +25,8 @@ export type DriveListedFile = {
   name: string
   mimeType: string
   folderName: string
+  /** False for company files and for legacy uploads we could not re-stamp. */
+  createdByApp: boolean
 }
 
 type DriveFile = DriveFolder & { parents?: string[]; appProperties?: Record<string, string> }
@@ -222,6 +229,7 @@ export class DriveClient {
             name: file.name,
             mimeType: file.mimeType || 'application/octet-stream',
             folderName: child.name,
+            createdByApp: await this.ownFile(file),
           })
         }
         continue
@@ -231,13 +239,59 @@ export class DriveClient {
         name: child.name,
         mimeType: child.mimeType || 'application/octet-stream',
         folderName: '',
+        createdByApp: await this.ownFile(child),
       })
     }
     return listed.sort((a, b) => a.name.localeCompare(b.name))
   }
 
-  /** Move a file to Drive trash. Does not permanently delete it. */
+  /**
+   * Add createdBy to an older file only when its private appProperties already
+   * prove this OAuth app uploaded it. A failed stamp leaves the file read-only.
+   */
+  private async ownFile(file: DriveFile): Promise<boolean> {
+    if (isNewlandCreatedFile(file)) return true
+    if (!hasLegacyNewlandProof(file)) return false
+    try {
+      await this.requestJson(`${FILES}/${encodeURIComponent(file.id)}?supportsAllDrives=true&fields=id,appProperties`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appProperties: {
+            createdBy: DRIVE_CREATED_BY,
+            appVersion: DRIVE_APP_VERSION,
+          },
+        }),
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Move one file to Drive trash. Refuses unless a fresh metadata read shows
+   * this app's createdBy stamp. Folders are never trashed. A failed metadata
+   * read does not trash the file.
+   */
   async trashFile(id: string): Promise<void> {
+    let meta: { id?: string; mimeType?: string; parents?: string[]; appProperties?: Record<string, string> }
+    try {
+      meta = await this.requestJson(
+        `${FILES}/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id,mimeType,parents,appProperties`,
+      )
+    } catch {
+      throw new Error('Could not verify this file, so it was not trashed.')
+    }
+    if (!meta.id || !meta.mimeType || !Array.isArray(meta.parents)) {
+      throw new Error('Could not verify this file, so it was not trashed.')
+    }
+    if (meta.mimeType === FOLDER_MIME) {
+      throw new Error('Folders are not deleted from the app.')
+    }
+    if (!isNewlandCreatedFile(meta)) {
+      throw new Error('This file was not created by Newland Cam. It was not trashed.')
+    }
     await this.requestJson(`${FILES}/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id,trashed`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
