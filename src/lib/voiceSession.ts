@@ -25,6 +25,8 @@ export const VOICE_HEALTHY_SESSION_MS = 2_000
 export const VOICE_MAX_SPEECH_FAILURES = 5
 /** Never wait longer than this for MediaRecorder.onstop. Save the chunks already in hand. */
 export const VOICE_TEARDOWN_TIMEOUT_MS = 1_500
+/** If Safari never fires onstart/onaudiostart, retry once, then ask the user to resume. */
+export const VOICE_MIC_START_MS = 2_500
 
 const FATAL_SPEECH_ERRORS = new Set(['not-allowed', 'service-not-allowed'])
 
@@ -118,6 +120,8 @@ export type VoiceState = {
   recognizerStatus: 'off' | 'starting' | 'running' | 'stopped'
   /** Bumped on Start, Pause, Resume, and Stop so a late onend from an aborted recognizer is ignored. */
   listenId: number
+  /** How many times this tap has been retried because the mic never opened. */
+  micRetries: number
 }
 
 export type VoiceEvent =
@@ -129,6 +133,7 @@ export type VoiceEvent =
   | { type: 'edit'; text: string }
   | { type: 'result'; text: string; interim?: string; listenId?: number }
   | { type: 'speech-started'; now: number; listenId?: number }
+  | { type: 'mic-timeout'; now: number; listenId?: number }
   | { type: 'speech-end'; now: number; listenId?: number }
   | { type: 'speech-error'; error: string; now: number; listenId?: number }
   | { type: 'speech-start-failed'; now: number; error?: string; listenId?: number }
@@ -175,6 +180,7 @@ export function initialVoiceState(): VoiceState {
     rapidRestartAts: [],
     recognizerStatus: 'off',
     listenId: 0,
+    micRetries: 0,
   }
 }
 
@@ -186,10 +192,18 @@ export function formatRecordedTime(ms: number): string {
 }
 
 export function elapsedActiveMs(state: VoiceState, now: number): number {
-  if (state.phase === 'recording' && state.segmentStartedAt != null) {
+  if (state.recognizerStatus === 'running' && state.segmentStartedAt != null) {
     return state.elapsedMs + Math.max(0, now - state.segmentStartedAt)
   }
   return state.elapsedMs
+}
+
+/** What the sheet should say. Recording/Listening only after the mic is actually open. */
+export function captureStatusLabel(state: VoiceState): string {
+  if (state.phase === 'recording' && state.recognizerStatus !== 'running') return 'Starting mic…'
+  if (state.phase === 'recording') return 'Listening…'
+  if (state.phase === 'paused') return 'Paused'
+  return 'Stopped'
 }
 
 /**
@@ -237,7 +251,7 @@ export function displayTranscript(state: VoiceState): string {
 }
 
 export function showListening(state: VoiceState): boolean {
-  return state.phase === 'recording' && !state.transcriptStalled
+  return state.phase === 'recording' && state.recognizerStatus === 'running' && !state.transcriptStalled
 }
 
 function commitSession(state: VoiceState): VoiceState {
@@ -272,7 +286,6 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         ...state,
         phase: 'recording',
         captureWanted: true,
-        segmentStartedAt: event.now,
         interruptedReason: null,
         alert: false,
         transcriptStalled: false,
@@ -280,7 +293,9 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         lastSpeechError: null,
         rapidRestartAts: [],
         sessionStartedAt: null,
+        segmentStartedAt: null,
         recognizerStatus: 'starting',
+        micRetries: 0,
         speechGeneration: state.speechGeneration + 1,
         audioGeneration: state.audioGeneration + 1,
         listenId: state.listenId + 1,
@@ -305,8 +320,9 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         ...commitSession(state),
         phase: 'recording',
         captureWanted: true,
-        segmentStartedAt: state.phase === 'recording' ? state.segmentStartedAt ?? event.now : event.now,
-        elapsedMs: state.phase === 'recording' ? state.elapsedMs : freezeElapsed(state, event.now).elapsedMs,
+        segmentStartedAt: null,
+        elapsedMs: state.phase === 'recording' ? elapsedActiveMs(state, event.now) : freezeElapsed(state, event.now).elapsedMs,
+        micRetries: 0,
         interruptedReason: null,
         alert: false,
         transcriptStalled: false,
@@ -349,11 +365,36 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
     case 'speech-started': {
       if (ignoredListen(state, event.listenId)) return state
       if (state.phase !== 'recording') return state
+      if (state.recognizerStatus === 'running' && state.segmentStartedAt != null) return state
       return {
         ...state,
         sessionStartedAt: event.now,
+        segmentStartedAt: event.now,
         recognizerStatus: 'running',
         lastSpeechError: null,
+        micRetries: 0,
+      }
+    }
+    case 'mic-timeout': {
+      if (ignoredListen(state, event.listenId)) return state
+      if (state.phase !== 'recording' || state.recognizerStatus === 'running') return state
+      if (state.micRetries >= 1) {
+        return {
+          ...state,
+          phase: 'interrupted',
+          alert: true,
+          recognizerStatus: 'stopped',
+          segmentStartedAt: null,
+          sessionStartedAt: null,
+          micRetries: 0,
+          interruptedReason: 'Microphone didn’t start. Tap Resume recording.',
+        }
+      }
+      return {
+        ...state,
+        micRetries: 1,
+        recognizerStatus: 'starting',
+        speechGeneration: state.speechGeneration + 1,
       }
     }
     case 'speech-error': {
@@ -398,8 +439,11 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
       if (!healthy) {
         return noteSpeechFailure(committed, event.now, state.lastSpeechError || 'ended')
       }
+      const elapsedMs = elapsedActiveMs(state, event.now)
       return {
         ...committed,
+        elapsedMs,
+        segmentStartedAt: null,
         lastSpeechError: null,
         speechStartFailures: 0,
         rapidRestartAts: [],

@@ -5,6 +5,8 @@ import {
   VOICE_ACTIVE_LIMIT_MS,
   VOICE_AUTOSAVE_MS,
   VOICE_MAX_SPEECH_FAILURES,
+  VOICE_MIC_START_MS,
+  captureStatusLabel,
   assembleSegments,
   displayTranscript,
   finalTranscript,
@@ -30,6 +32,10 @@ function start(now = 0): VoiceState {
   return reduceVoice(initialVoiceState(), { type: 'start', now })
 }
 
+function live(state: VoiceState, now: number): VoiceState {
+  return reduceVoice(state, { type: 'speech-started', now, listenId: state.listenId })
+}
+
 describe('voice transcript merge', () => {
   it('appends a new sentence', () => {
     expect(mergeTranscript('North wall is open.', 'Needs a header.')).toBe('North wall is open. Needs a header.')
@@ -43,7 +49,7 @@ describe('voice transcript merge', () => {
   })
 
   it('shows interim words before they are final and keeps them on save', () => {
-    let state = start()
+    let state = live(start(), 0)
     expect(showListening(state)).toBe(true)
     state = reduceVoice(state, { type: 'result', text: '', interim: 'north wall' })
     expect(finalTranscript(state)).toBe('')
@@ -55,7 +61,8 @@ describe('voice transcript merge', () => {
     state = reduceVoice(state, { type: 'speech-end', now: 3_000 })
     expect(finalTranscript(state)).toBe('north wall is open')
     expect(state.interimText).toBe('')
-    expect(showListening(state)).toBe(true)
+    expect(showListening(state)).toBe(false)
+    expect(captureStatusLabel(state)).toBe('Starting mic…')
   })
 
   it('keeps a manual edit and only appends speech that follows it', () => {
@@ -69,22 +76,23 @@ describe('voice transcript merge', () => {
 
 describe('voice recognition restart', () => {
   it('restarts on speech end while the user is still recording and keeps the clock', () => {
-    let state = start(0)
+    let state = live(start(0), 0)
     state = reduceVoice(state, { type: 'result', text: 'walk one' })
     state = reduceVoice(state, { type: 'speech-end', now: 60_000 })
     expect(state.phase).toBe('recording')
     expect(state.speechGeneration).toBe(2)
-    expect(state.segmentStartedAt).toBe(0)
     expect(displayTranscript(state)).toBe('walk one')
+    expect(state.elapsedMs).toBe(60_000)
     expect(elapsedActiveMs(state, 60_000)).toBe(60_000)
   })
 
   it('keeps dictating through ten minute-long sessions without duplicating', () => {
-    let state = start(0)
+    let state = live(start(0), 0)
     for (let minute = 1; minute <= 10; minute += 1) {
       state = reduceVoice(state, { type: 'result', text: `walk ${minute}` })
       state = reduceVoice(state, { type: 'speech-end', now: minute * 60_000 })
       expect(state.phase).toBe('recording')
+      if (minute < 10) state = live(state, minute * 60_000)
     }
     expect(state.speechGeneration).toBe(11)
     expect(displayTranscript(state)).toBe(
@@ -95,7 +103,7 @@ describe('voice recognition restart', () => {
   })
 
   it('does not restart after the user pauses', () => {
-    let state = start(0)
+    let state = live(start(0), 0)
     state = reduceVoice(state, { type: 'result', text: 'hold here' })
     const generation = state.speechGeneration
     state = reduceVoice(state, { type: 'pause', now: 5_000 })
@@ -115,7 +123,7 @@ describe('voice recognition restart', () => {
     expect(quiet.phase).toBe('recording')
     expect(quiet.speechGeneration).toBe(2)
 
-    let denied = start()
+    let denied = live(start(), 0)
     denied = reduceVoice(denied, { type: 'result', text: 'before the block' })
     denied = reduceVoice(denied, { type: 'speech-error', error: 'not-allowed', now: 4_000 })
     expect(denied.phase).toBe('interrupted')
@@ -165,7 +173,7 @@ describe('voice recognition restart', () => {
   it('pause then resume twice, and a late end from the aborted recognizer does not restart', () => {
     let state = start(0)
     const firstListen = state.listenId
-    state = reduceVoice(state, { type: 'speech-started', now: 10, listenId: firstListen })
+    state = reduceVoice(state, { type: 'speech-started', now: 0, listenId: firstListen })
     state = reduceVoice(state, { type: 'result', text: 'north wall', listenId: firstListen })
     state = reduceVoice(state, { type: 'pause', now: 1_000 })
     expect(state.phase).toBe('paused')
@@ -251,8 +259,34 @@ describe('voice recognition restart', () => {
     expect(state.rapidRestartAts).toEqual([])
   })
 
+  it('does not count time or say Listening until the mic actually opens', () => {
+    let state = start(0)
+    expect(captureStatusLabel(state)).toBe('Starting mic…')
+    expect(showListening(state)).toBe(false)
+    expect(elapsedActiveMs(state, 4_000)).toBe(0)
+    state = live(state, 1_000)
+    expect(captureStatusLabel(state)).toBe('Listening…')
+    expect(showListening(state)).toBe(true)
+    expect(elapsedActiveMs(state, 4_000)).toBe(3_000)
+  })
+
+  it('retries a mic that never opens once, then asks for Resume', () => {
+    let state = start(0)
+    state = reduceVoice(state, { type: 'mic-timeout', now: VOICE_MIC_START_MS, listenId: state.listenId })
+    expect(state.phase).toBe('recording')
+    expect(state.micRetries).toBe(1)
+    expect(captureStatusLabel(state)).toBe('Starting mic…')
+    expect(elapsedActiveMs(state, 9_000)).toBe(0)
+    state = reduceVoice(state, { type: 'mic-timeout', now: VOICE_MIC_START_MS * 2, listenId: state.listenId })
+    expect(state.phase).toBe('interrupted')
+    expect(state.alert).toBe(true)
+    expect(state.recognizerStatus).toBe('stopped')
+    expect(state.interruptedReason).toMatch(/Resume recording/)
+    expect(captureStatusLabel(state)).toBe('Stopped')
+  })
+
   it('pause and stop win over a restart that is still in flight', () => {
-    let paused = reduceVoice(start(0), { type: 'pause', now: 100 })
+    let paused = reduceVoice(live(start(0), 0), { type: 'pause', now: 100 })
     const pausedGeneration = paused.speechGeneration
     paused = reduceVoice(paused, { type: 'speech-start-failed', now: 120, error: 'InvalidStateError' })
     paused = reduceVoice(paused, { type: 'speech-end', now: 140 })
@@ -280,7 +314,7 @@ describe('voice recognition restart', () => {
 
 describe('voice autosave and recovery', () => {
   it('snapshots text on each result and restores it paused', () => {
-    let state = start(1_000)
+    let state = live(start(1_000), 1_000)
     state = reduceVoice(state, { type: 'result', text: 'slab is wet' })
     const draft = voiceDraftRecord({
       id: 'draft-1',
@@ -300,22 +334,22 @@ describe('voice autosave and recovery', () => {
     expect(restored.phase).toBe('paused')
     expect(displayTranscript(restored)).toBe('slab is wet')
     expect(restored.elapsedMs).toBe(3_000)
-    const resumed = reduceVoice(restored, { type: 'resume', now: 9_000 })
+    const resumed = live(reduceVoice(restored, { type: 'resume', now: 9_000 }), 9_000)
     expect(elapsedActiveMs(resumed, 11_000)).toBe(5_000)
   })
 
   it('checkpoints elapsed time without counting a pause', () => {
-    let state = start(0)
+    let state = live(start(0), 0)
     state = reduceVoice(state, { type: 'checkpoint', now: 3_000 })
     state = reduceVoice(state, { type: 'checkpoint', now: 6_000 })
     expect(elapsedActiveMs(state, 6_000)).toBe(6_000)
     state = reduceVoice(state, { type: 'pause', now: 7_500 })
-    state = reduceVoice(state, { type: 'resume', now: 10_000 })
+    state = live(reduceVoice(state, { type: 'resume', now: 10_000 }), 10_000)
     expect(elapsedActiveMs(state, 12_000)).toBe(9_500)
   })
 
   it('pauses at the soft limit without dropping the transcript', () => {
-    let state = start(0)
+    let state = live(start(0), 0)
     state = reduceVoice(state, { type: 'result', text: 'still walking' })
     state = reduceVoice(state, { type: 'limit', now: VOICE_ACTIVE_LIMIT_MS })
     expect(state.phase).toBe('paused')
@@ -328,7 +362,7 @@ describe('voice autosave and recovery', () => {
 
 describe('voice interruptions', () => {
   it('keeps the transcript and shows Resume when the mic track ends', () => {
-    let state = start(0)
+    let state = live(start(0), 0)
     state = reduceVoice(state, { type: 'result', text: 'door frame' })
     state = reduceVoice(state, { type: 'track-ended', now: 8_000 })
     expect(state.phase).toBe('interrupted')
