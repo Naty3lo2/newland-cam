@@ -25,8 +25,10 @@ export const VOICE_HEALTHY_SESSION_MS = 2_000
 export const VOICE_MAX_SPEECH_FAILURES = 5
 /** Never wait longer than this for MediaRecorder.onstop. Save the chunks already in hand. */
 export const VOICE_TEARDOWN_TIMEOUT_MS = 1_500
-/** If Safari never fires onstart/onaudiostart, retry once, then ask the user to resume. */
-export const VOICE_MIC_START_MS = 2_500
+/** If Safari never fires onaudiostart, abort and try a fresh instance. */
+export const VOICE_MIC_START_MS = 1_500
+/** While iOS is still releasing the previous recognizer, try again at this pace. */
+export const VOICE_MIC_RETRY_MS = 400
 
 const FATAL_SPEECH_ERRORS = new Set(['not-allowed', 'service-not-allowed'])
 
@@ -61,10 +63,12 @@ export function voiceDebugLine(input: {
   recorder: string
   engineMs?: number | null
   audioMs?: number | null
+  gapMs?: number | null
 }): string {
   const engine = input.engineMs == null ? '…' : `${input.engineMs}ms`
   const audio = input.audioMs == null ? '…' : `${input.audioMs}ms`
-  return `build ${input.build} · recognizer ${input.recognizer} · restarts ${input.restarts} · last ${input.lastError || 'none'} · recorder ${input.recorder} · engine ${engine} · audio ${audio}`
+  const gap = input.gapMs == null ? '…' : `${input.gapMs}ms`
+  return `build ${input.build} · recognizer ${input.recognizer} · restarts ${input.restarts} · last ${input.lastError || 'none'} · recorder ${input.recorder} · engine ${engine} · audio ${audio} · resume ${gap}`
 }
 
 /** A Resume or Start tap may call recognition.start() immediately, even after a lockout. */
@@ -135,6 +139,7 @@ export type VoiceState = {
   micRetries: number
   lastEngineMs: number | null
   lastAudioLatencyMs: number | null
+  lastResumeGapMs: number | null
 }
 
 export type VoiceEvent =
@@ -145,7 +150,7 @@ export type VoiceEvent =
   | { type: 'reset' }
   | { type: 'edit'; text: string }
   | { type: 'result'; text: string; interim?: string; listenId?: number }
-  | { type: 'speech-started'; now: number; listenId?: number; latencyMs?: number; engineMs?: number | null }
+  | { type: 'speech-started'; now: number; listenId?: number; latencyMs?: number; engineMs?: number | null; resumeMs?: number | null }
   | { type: 'mic-timeout'; now: number; listenId?: number }
   | { type: 'speech-end'; now: number; listenId?: number }
   | { type: 'speech-error'; error: string; now: number; listenId?: number }
@@ -196,6 +201,7 @@ export function initialVoiceState(): VoiceState {
     micRetries: 0,
     lastEngineMs: null,
     lastAudioLatencyMs: null,
+    lastResumeGapMs: null,
   }
 }
 
@@ -390,6 +396,7 @@ export function reduceVoice(state: VoiceState, event: VoiceEvent): VoiceState {
         micRetries: 0,
         lastEngineMs: event.engineMs === undefined ? state.lastEngineMs : event.engineMs,
         lastAudioLatencyMs: event.latencyMs ?? state.lastAudioLatencyMs,
+        lastResumeGapMs: event.resumeMs === undefined ? state.lastResumeGapMs : event.resumeMs,
       }
     }
     case 'mic-timeout': {

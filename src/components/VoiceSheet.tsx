@@ -12,6 +12,7 @@ import {
 import {
   VOICE_AUTOSAVE_MS,
   VOICE_CHUNK_MS,
+  VOICE_MIC_RETRY_MS,
   VOICE_MIC_START_MS,
   VOICE_PROACTIVE_RESTART_MS,
   VOICE_TEARDOWN_TIMEOUT_MS,
@@ -51,6 +52,10 @@ type Recognition = {
   onstart: (() => void) | null
   onaudiostart: (() => void) | null
   onsoundstart: (() => void) | null
+  onnomatch: (() => void) | null
+  onspeechstart: (() => void) | null
+  onspeechend: (() => void) | null
+  onaudioend: (() => void) | null
   onend: (() => void) | null
   start: () => void
   stop: () => void
@@ -92,7 +97,7 @@ export function VoiceSheet() {
   const chunkCountRef = useRef(0)
   const chunksRef = useRef<VoiceChunk[]>([])
   const mimeRef = useRef('')
-  const recognitionRef = useRef<{ gen: number; listenId: number; obj: Recognition } | null>(null)
+  const recognitionRef = useRef<{ gen: number; listenId: number; obj: Recognition; kill: () => void } | null>(null)
   const recorderRef = useRef<{ gen: number; obj: MediaRecorder; pump: number } | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const alerted = useRef(false)
@@ -103,6 +108,7 @@ export function VoiceSheet() {
   const restartTimerRef = useRef(0)
   const micWatchRef = useRef(0)
   const proactiveRef = useRef(0)
+  const resumeTapAtRef = useRef<number | null>(null)
   const sawLiveRef = useRef(false)
 
   function clearRestartTimer() {
@@ -119,18 +125,24 @@ export function VoiceSheet() {
     dispatch(event)
   }
 
+  function detachRecognition(recognition: Recognition) {
+    recognition.onstart = null
+    recognition.onaudiostart = null
+    recognition.onsoundstart = null
+    recognition.onspeechstart = null
+    recognition.onspeechend = null
+    recognition.onaudioend = null
+    recognition.onresult = null
+    recognition.onerror = null
+    recognition.onend = null
+    recognition.onnomatch = null
+  }
+
   function releaseEngines() {
     const recognition = recognitionRef.current
     recognitionRef.current = null
     if (recognition) {
-      recognition.obj.onresult = null
-      recognition.obj.onerror = null
-      recognition.obj.onend = null
-      try {
-        recognition.obj.abort?.()
-      } catch {
-        /* already ended */
-      }
+      recognition.kill()
     }
     const recorder = recorderRef.current
     recorderRef.current = null
@@ -187,42 +199,42 @@ export function VoiceSheet() {
     if (recognitionRef.current?.gen === gen && recognitionRef.current.listenId === listenId) return true
     const previous = recognitionRef.current
     recognitionRef.current = null
-    if (previous) {
-      previous.obj.onresult = null
-      previous.obj.onerror = null
-      previous.obj.onend = null
+    if (previous) previous.kill()
+    const recognition = new Ctor()
+    let alive = true
+    const kill = () => {
+      if (!alive) return
+      alive = false
+      detachRecognition(recognition)
       try {
-        previous.obj.abort?.()
+        recognition.abort?.()
       } catch {
         /* already ended */
       }
     }
-    const recognition = new Ctor()
     const startedAt = Date.now()
     let engineAt: number | null = null
     let ended = false
     sawLiveRef.current = false
     const markLive = () => {
-      if (ended || recognitionRef.current?.obj !== recognition) return
+      if (!alive || recognitionRef.current?.obj !== recognition) return
       if (stateRef.current.listenId !== listenId || stateRef.current.phase !== 'recording') return
       if (stateRef.current.recognizerStatus === 'running') return
       sawLiveRef.current = true
       const now = Date.now()
+      const resumeMs = resumeTapAtRef.current == null ? null : now - resumeTapAtRef.current
       dispatchVoice({
         type: 'speech-started',
         now,
         listenId,
         latencyMs: now - startedAt,
         engineMs: engineAt == null ? null : engineAt - startedAt,
+        resumeMs,
       })
       window.clearTimeout(proactiveRef.current)
       proactiveRef.current = window.setTimeout(() => {
         if (ended || recognitionRef.current?.obj !== recognition || epochRef.current !== epoch) return
-        try {
-          recognition.stop()
-        } catch {
-          /* onend restarts */
-        }
+        restartAfterEnd()
       }, VOICE_PROACTIVE_RESTART_MS)
     }
     recognition.lang = brand.speechLang
@@ -232,7 +244,6 @@ export function VoiceSheet() {
       engineAt = Date.now()
     }
     recognition.onaudiostart = () => markLive()
-    recognition.onsoundstart = () => markLive()
     const stillThisSession = () =>
       epochRef.current === epoch &&
       recognitionRef.current?.obj === recognition &&
@@ -284,7 +295,7 @@ export function VoiceSheet() {
       }, 1_000)
     }
     recognition.onend = () => restartAfterEnd()
-    recognitionRef.current = { gen, listenId, obj: recognition }
+    recognitionRef.current = { gen, listenId, obj: recognition, kill }
     try {
       recognition.start()
     } catch {
@@ -401,27 +412,39 @@ export function VoiceSheet() {
   function beginListeningFromTap() {
     if (stateRef.current.phase === 'recording' && stateRef.current.recognizerStatus === 'running') return
     clearRestartTimer()
+    releaseEngines()
     const now = Date.now()
-    const epoch = epochRef.current + 1
-    epochRef.current = epoch
+    if (stateRef.current.phase !== 'idle') resumeTapAtRef.current = now
+    epochRef.current += 1
+    const epoch = epochRef.current
     const mode = voiceCaptureMode(recognitionCtor() != null)
+    dispatchVoice(stateRef.current.phase === 'idle' ? { type: 'start', now } : { type: 'resume', now })
     if (mode === 'audio') {
-      dispatchVoice(stateRef.current.phase === 'idle' ? { type: 'start', now } : { type: 'resume', now })
       void startAudio(stateRef.current.audioGeneration, epoch)
       return
     }
-    const listenId = stateRef.current.listenId + 1
-    const generation = stateRef.current.speechGeneration + 1
-    let started = false
-    for (let attempt = 0; attempt < 3 && !started; attempt += 1) {
-      started = startSpeech(generation, epoch, listenId)
-    }
-    if (!started) return
-    dispatchVoice(stateRef.current.phase === 'idle' ? { type: 'start', now } : { type: 'resume', now })
-    if (sawLiveRef.current) {
-      dispatchVoice({ type: 'speech-started', now: Date.now(), listenId: stateRef.current.listenId })
-    }
-    if (stateRef.current.recognizerStatus !== 'running') watchForMic(listenId, epoch)
+    const listenId = stateRef.current.listenId
+    const started = startSpeech(stateRef.current.speechGeneration, epoch, listenId)
+    if (started && stateRef.current.recognizerStatus !== 'running') watchForMic(listenId, epoch)
+    if (!started) scheduleMicRetry(epoch, listenId)
+  }
+
+  function scheduleMicRetry(epoch: number, listenId: number) {
+    clearRestartTimer()
+    restartTimerRef.current = window.setTimeout(() => {
+      restartTimerRef.current = 0
+      if (epochRef.current !== epoch || stateRef.current.listenId !== listenId) return
+      if (stateRef.current.recognizerStatus === 'running' || stateRef.current.phase !== 'recording') return
+      if (stateRef.current.micRetries >= 3) {
+        dispatchVoice({ type: 'mic-timeout', now: Date.now(), listenId })
+        releaseEngines()
+        return
+      }
+      dispatchVoice({ type: 'mic-timeout', now: Date.now(), listenId })
+      const ok = startSpeech(stateRef.current.speechGeneration, epoch, stateRef.current.listenId)
+      if (!ok) scheduleMicRetry(epoch, stateRef.current.listenId)
+      else watchForMic(stateRef.current.listenId, epoch)
+    }, VOICE_MIC_RETRY_MS)
   }
 
   function watchForMic(listenId: number, epoch: number) {
@@ -437,12 +460,8 @@ export function VoiceSheet() {
       }
       dispatchVoice({ type: 'mic-timeout', now: Date.now(), listenId })
       const retry = startSpeech(stateRef.current.speechGeneration, epoch, stateRef.current.listenId)
-      if (!retry) {
-        dispatchVoice({ type: 'mic-timeout', now: Date.now(), listenId: stateRef.current.listenId })
-        releaseEngines()
-        return
-      }
-      watchForMic(stateRef.current.listenId, epoch)
+      if (!retry) scheduleMicRetry(epoch, stateRef.current.listenId)
+      else watchForMic(stateRef.current.listenId, epoch)
     }, VOICE_MIC_START_MS)
   }
 
@@ -787,6 +806,7 @@ export function VoiceSheet() {
                 recorder: state.phase === 'recording' ? recorderStatus : 'off',
                 engineMs: state.lastEngineMs,
                 audioMs: state.lastAudioLatencyMs,
+                gapMs: state.lastResumeGapMs,
               })}
             </p>
           )}

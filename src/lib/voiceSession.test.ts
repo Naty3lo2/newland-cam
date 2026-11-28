@@ -171,43 +171,44 @@ describe('voice recognition restart', () => {
     expect(state.speechGeneration).toBe(generation)
   })
 
-  it('pause then resume twice, and a late end from the aborted recognizer does not restart', () => {
-    let state = start(0)
-    const firstListen = state.listenId
-    state = reduceVoice(state, { type: 'speech-started', now: 0, listenId: firstListen })
-    state = reduceVoice(state, { type: 'result', text: 'north wall', listenId: firstListen })
-    state = reduceVoice(state, { type: 'pause', now: 1_000 })
+  it('pause then resume ignores late audiostart and results from the aborted recognizer', () => {
+    let state = live(start(0), 0)
+    state = reduceVoice(state, { type: 'result', text: 'kept', listenId: state.listenId })
+    const oldId = state.listenId
+    state = reduceVoice(state, { type: 'pause', now: 26_000 })
+    expect(captureStatusLabel(state)).toBe('Paused')
+    expect(state.recognizerStatus).toBe('stopped')
+    expect(elapsedActiveMs(state, 50_000)).toBe(26_000)
+    state = reduceVoice(state, { type: 'speech-started', now: 27_000, listenId: oldId, latencyMs: 12 })
+    state = reduceVoice(state, { type: 'result', text: 'late junk', interim: 'no', listenId: oldId })
+    state = reduceVoice(state, { type: 'speech-end', now: 27_100, listenId: oldId })
     expect(state.phase).toBe('paused')
-    expect(state.listenId).not.toBe(firstListen)
-    state = reduceVoice(state, { type: 'speech-end', now: 1_100, listenId: firstListen })
-    state = reduceVoice(state, { type: 'speech-error', error: 'aborted', now: 1_120, listenId: firstListen })
-    state = reduceVoice(state, { type: 'speech-start-failed', now: 1_140, error: 'InvalidStateError', listenId: firstListen })
-    expect(state.phase).toBe('paused')
-    expect(state.speechGeneration).toBe(1)
-    expect(finalTranscript(state)).toBe('north wall')
+    expect(state.recognizerStatus).toBe('stopped')
+    expect(finalTranscript(state)).toBe('kept')
+    expect(state.interimText).toBe('')
+    expect(elapsedActiveMs(state, 70_000)).toBe(26_000)
 
-    state = reduceVoice(state, { type: 'resume', now: 2_000 })
-    expect(state.phase).toBe('recording')
-    expect(state.speechStartFailures).toBe(0)
-    expect(state.transcriptStalled).toBe(false)
-    expect(state.rapidRestartAts).toEqual([])
-    expect(userTapMayStartSpeech(state)).toBe(true)
-    const secondListen = state.listenId
-    state = reduceVoice(state, { type: 'speech-started', now: 2_000, listenId: secondListen })
-    state = reduceVoice(state, { type: 'speech-end', now: 2_100, listenId: firstListen })
-    expect(state.phase).toBe('recording')
-    expect(state.recognizerStatus).toBe('running')
-    expect(state.listenId).toBe(secondListen)
-
-    state = reduceVoice(state, { type: 'pause', now: 3_000 })
-    state = reduceVoice(state, { type: 'speech-end', now: 3_100, listenId: secondListen })
-    expect(state.phase).toBe('paused')
-    state = reduceVoice(state, { type: 'resume', now: 4_000 })
-    expect(state.phase).toBe('recording')
-    expect(state.speechStartFailures).toBe(0)
-    expect(finalTranscript(state)).toBe('north wall')
-    expect(elapsedActiveMs(state, 4_000)).toBe(2_000)
-    expect(userResumeDelayMs(state)).toBe(0)
+    state = reduceVoice(state, { type: 'resume', now: 27_200 })
+    expect(captureStatusLabel(state)).toBe('Starting mic…')
+    expect(showListening(state)).toBe(false)
+    expect(elapsedActiveMs(state, 40_000)).toBe(26_000)
+    state = reduceVoice(state, { type: 'speech-started', now: 30_000, listenId: oldId, latencyMs: 1 })
+    state = reduceVoice(state, { type: 'result', text: 'still junk', interim: 'nope', listenId: oldId })
+    state = reduceVoice(state, { type: 'speech-end', now: 31_000, listenId: oldId })
+    expect(captureStatusLabel(state)).toBe('Starting mic…')
+    expect(finalTranscript(state)).toBe('kept')
+    expect(state.interimText).toBe('')
+    state = reduceVoice(state, {
+      type: 'speech-started',
+      now: 28_000,
+      listenId: state.listenId,
+      latencyMs: 800,
+      resumeMs: 800,
+    })
+    expect(captureStatusLabel(state)).toBe('Listening…')
+    expect(state.lastAudioLatencyMs).toBe(800)
+    expect(state.lastResumeGapMs).toBe(800)
+    expect(elapsedActiveMs(state, 30_000)).toBe(28_000)
   })
 
   it('a second Pause then Resume drops a carried-over backoff', () => {
@@ -408,9 +409,10 @@ describe('voice interruptions', () => {
         recorder: 'off',
         engineMs: 40,
         audioMs: 24000,
+        gapMs: 41000,
       }),
     ).toBe(
-      'build 524fe3b · recognizer running · restarts 4 · last audio-capture · recorder off · engine 40ms · audio 24000ms',
+      'build 524fe3b · recognizer running · restarts 4 · last audio-capture · recorder off · engine 40ms · audio 24000ms · resume 41000ms',
     )
   })
 
