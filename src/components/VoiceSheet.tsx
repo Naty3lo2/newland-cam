@@ -42,6 +42,7 @@ import {
   type VoiceState,
 } from '../lib/voiceSession'
 import { NOTE_TYPES, type NoteTypeSlug } from '../lib/jobName'
+import { registerRenewFlush, setRenewBlock } from '../lib/renewGate'
 import { appBuild } from '../buildId'
 import { useApp } from '../state/useApp'
 import { Sheet } from './Sheet'
@@ -544,6 +545,23 @@ export function VoiceSheet() {
       else watchForMic(stateRef.current.listenId, epoch)
     }, VOICE_MIC_START_MS)
   }
+
+  useEffect(() => {
+    const text = displayTranscript(state).trim()
+    setRenewBlock({
+      recording: state.phase === 'recording',
+      unsavedNote: Boolean(recovery) || state.phase !== 'idle' || text.length > 0,
+    })
+  }, [state, recovery])
+
+  useEffect(() => {
+    const flush = () => persistNow()
+    return registerRenewFlush(flush)
+  }, [])
+
+  useEffect(() => {
+    return () => setRenewBlock({ recording: false, unsavedNote: false })
+  }, [])
 
   useEffect(() => {
     stateRef.current = state

@@ -1,7 +1,7 @@
 import { brand } from '../config/brand'
 import { allowedEmails, companyDriveRoot, driveConfigured, googleClientId } from './env'
 import { fetchGoogleEmail, revokeToken } from './googleAccount'
-import { hasDriveScope, isTokenFresh, oauthRedirectUri, parseOAuthHash, randomState } from './oauth'
+import { buildAuthRedirectUrl, hasDriveScope, isTokenFresh, oauthRedirectUri, parseOAuthHash, randomState } from './oauth'
 
 const STATE_KEY = `${brand.storageKey}.oauth-state`
 const SESSION_KEY = `${brand.storageKey}.session`
@@ -16,8 +16,10 @@ export type StoredSession = {
 }
 
 type TokenClient = {
-  requestAccessToken: (override?: { prompt?: string }) => void
+  requestAccessToken: (override?: { prompt?: '' | 'select_account' | 'consent' }) => void
 }
+
+export type GooglePrompt = '' | 'select_account' | 'consent'
 
 type TokenResponse = {
   access_token?: string
@@ -34,6 +36,7 @@ declare global {
           initTokenClient: (config: {
             client_id: string
             scope: string
+            hint?: string
             callback: (response: TokenResponse) => void
             error_callback?: (error: { type?: string; message?: string }) => void
           }) => TokenClient
@@ -72,6 +75,34 @@ export function loadSession(now = Date.now()): StoredSession | null {
     return session
   } catch {
     localStorage.removeItem(SESSION_KEY)
+    return null
+  }
+}
+
+/** Email from the current session, or the last signed-in account after expiry. */
+export function loginHint(): string | null {
+  const raw = localStorage.getItem(SESSION_KEY)
+  if (raw) {
+    try {
+      const session = JSON.parse(raw) as StoredSession
+      if (session.email?.includes('@')) return session.email
+    } catch {
+      /* fall through */
+    }
+  }
+  const saved = localStorage.getItem(EMAIL_KEY)
+  return saved && saved.includes('@') ? saved : null
+}
+
+/** Read expiry without dropping an expired token. Drive calls still use loadSession. */
+export function peekSession(): StoredSession | null {
+  const raw = localStorage.getItem(SESSION_KEY)
+  if (!raw) return null
+  try {
+    const session = JSON.parse(raw) as StoredSession
+    if (!session.accessToken || !session.expiresAt || !session.email) return null
+    return session
+  } catch {
     return null
   }
 }
@@ -137,19 +168,35 @@ export function takeRedirectResult(): ReturnType<typeof parseOAuthHash> | null {
   return result
 }
 
-export function startRedirectSignIn(): void {
+export function startRedirectSignIn(options?: {
+  prompt?: 'select_account' | 'consent' | null
+  loginHint?: string | null
+}): void {
   const state = randomState()
   sessionStorage.setItem(STATE_KEY, state)
-  const params = new URLSearchParams({
-    client_id: googleClientId(),
-    redirect_uri: currentRedirectUri(),
-    response_type: 'token',
+  const url = buildAuthRedirectUrl({
+    clientId: googleClientId(),
+    redirectUri: currentRedirectUri(),
     scope: brand.oauthScopes.join(' '),
-    include_granted_scopes: 'true',
     state,
-    prompt: 'select_account',
+    prompt: options?.prompt === undefined ? 'select_account' : options.prompt,
+    loginHint: options?.loginHint,
   })
-  window.location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`)
+  if (options?.prompt === null) sessionStorage.setItem(SILENT_REDIRECT_KEY, String(Date.now()))
+  window.location.assign(url)
+}
+
+const SILENT_REDIRECT_KEY = `${brand.storageKey}.silent-redirect-at`
+
+export function silentRedirectAttemptedAt(): number | null {
+  const raw = sessionStorage.getItem(SILENT_REDIRECT_KEY)
+  if (!raw) return null
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+export function clearSilentRedirectAttempt(): void {
+  sessionStorage.removeItem(SILENT_REDIRECT_KEY)
 }
 
 function loadGis(): Promise<void> {
@@ -164,61 +211,88 @@ function loadGis(): Promise<void> {
   })
 }
 
-export async function requestGoogleToken(prompt: 'select_account' | 'consent'): Promise<
+export async function requestGoogleToken(
+  prompt: GooglePrompt,
+  hint?: string | null,
+): Promise<
   | { type: 'token'; accessToken: string; expiresIn: number; scope: string }
   | { type: 'redirect' }
+  | { type: 'silent-failed' }
 > {
   if (!driveConfigured()) throw new Error('Google Drive is not configured.')
   if (allowedEmails().length === 0) throw new Error('No allowed emails are configured.')
+  const silent = prompt === ''
   if (isStandalone()) {
-    startRedirectSignIn()
+    startRedirectSignIn({ prompt: silent ? null : prompt, loginHint: hint })
     return { type: 'redirect' }
   }
   try {
     await loadGis()
   } catch {
-    startRedirectSignIn()
+    if (silent) return { type: 'silent-failed' }
+    startRedirectSignIn({ prompt, loginHint: hint })
     return { type: 'redirect' }
   }
   const oauth = window.google?.accounts?.oauth2
   if (!oauth) {
-    startRedirectSignIn()
+    if (silent) return { type: 'silent-failed' }
+    startRedirectSignIn({ prompt, loginHint: hint })
     return { type: 'redirect' }
   }
   return new Promise((resolve, reject) => {
     let settled = false
+    let timer = 0
+    const finish = (result: 'token' | 'redirect' | 'silent-failed' | 'reject', error?: Error, token?: TokenResponse) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      if (result === 'reject') {
+        reject(error ?? new Error('Google sign-in failed.'))
+        return
+      }
+      if (result === 'silent-failed') {
+        resolve({ type: 'silent-failed' })
+        return
+      }
+      if (result === 'redirect') {
+        resolve({ type: 'redirect' })
+        return
+      }
+      resolve({
+        type: 'token',
+        accessToken: token?.access_token ?? '',
+        expiresIn: token?.expires_in ?? 3600,
+        scope: token?.scope ?? '',
+      })
+    }
+    timer = window.setTimeout(() => finish(silent ? 'silent-failed' : 'reject', new Error('Google sign-in timed out.')), 8_000)
     const client = oauth.initTokenClient({
       client_id: googleClientId(),
       scope: brand.oauthScopes.join(' '),
+      hint: hint || undefined,
       callback: (response) => {
-        if (settled) return
-        settled = true
         if (response.error || !response.access_token) {
-          reject(new Error(response.error || 'Google did not return an access token.'))
+          if (silent) finish('silent-failed')
+          else finish('reject', new Error(response.error || 'Google did not return an access token.'))
           return
         }
-        resolve({
-          type: 'token',
-          accessToken: response.access_token,
-          expiresIn: response.expires_in ?? 3600,
-          scope: response.scope ?? '',
-        })
+        finish('token', undefined, response)
       },
       error_callback: (error) => {
-        if (settled) return
-        if (error.type === 'popup_failed_to_open') {
-          settled = true
-          startRedirectSignIn()
-          resolve({ type: 'redirect' })
+        if (!silent && error.type === 'popup_failed_to_open') {
+          startRedirectSignIn({ prompt: prompt || 'select_account', loginHint: hint })
+          finish('redirect')
+          return
+        }
+        if (silent) {
+          finish('silent-failed')
           return
         }
         if (error.type === 'popup_closed') {
-          settled = true
-          reject(new Error('Sign-in window closed.'))
+          finish('reject', new Error('Sign-in window closed.'))
           return
         }
-        settled = true
-        reject(new Error(error.message || 'Google sign-in failed.'))
+        finish('reject', new Error(error.message || 'Google sign-in failed.'))
       },
     })
     client.requestAccessToken({ prompt })

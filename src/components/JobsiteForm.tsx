@@ -1,5 +1,6 @@
 import { LocateFixed } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { setRenewBlock } from '../lib/renewGate'
 import { reverseGeocode } from '../lib/geocode'
 import {
   JOB_TYPES,
@@ -30,6 +31,12 @@ export function JobsiteForm() {
   const [blockedName, setBlockedName] = useState<string | null>(null)
   const [driveNames, setDriveNames] = useState<string[] | null>(null)
   const [driveNote, setDriveNote] = useState('')
+  const [dirty, setDirty] = useState(false)
+
+  useEffect(() => {
+    setRenewBlock({ unsavedForm: dirty })
+    return () => setRenewBlock({ unsavedForm: false })
+  }, [dirty])
 
   const built =
     client.trim() && street.trim() && jobType ? buildJobName({ month, client, street, type: jobType }) : ''
@@ -145,6 +152,7 @@ export function JobsiteForm() {
           setMonth(event.target.value)
           setSimilarName(null)
           setBlockedName(null)
+          setDirty(true)
         }}
         className="mt-1.5 w-full rounded-xl border border-[var(--nc-line)] bg-[var(--nc-card)] px-3 py-3 text-[var(--nc-text)] outline-none focus:border-[var(--nc-gold)]"
       />
@@ -159,6 +167,7 @@ export function JobsiteForm() {
           setClient(event.target.value)
           setSimilarName(null)
           setBlockedName(null)
+          setDirty(true)
         }}
         autoComplete="off"
         autoCapitalize="words"
@@ -176,6 +185,7 @@ export function JobsiteForm() {
           setStreet(event.target.value)
           setSimilarName(null)
           setBlockedName(null)
+          setDirty(true)
         }}
         autoComplete="street-address"
         placeholder="616 Sunset Dr"
@@ -193,6 +203,7 @@ export function JobsiteForm() {
           setJobType(next && JOB_TYPES.includes(next as JobType) ? (next as JobType) : '')
           setSimilarName(null)
           setBlockedName(null)
+          setDirty(true)
         }}
         className="mt-1.5 w-full rounded-xl border border-[var(--nc-line)] bg-[var(--nc-card)] px-3 py-3 text-[var(--nc-text)] outline-none focus:border-[var(--nc-gold)]"
       >
@@ -233,7 +244,10 @@ export function JobsiteForm() {
         id="jobsite-address"
         data-testid="jobsite-address"
         value={address}
-        onChange={(event) => setAddress(event.target.value)}
+        onChange={(event) => {
+          setAddress(event.target.value)
+          setDirty(true)
+        }}
         autoComplete="street-address"
         placeholder="Street, city"
         className="mt-1.5 w-full rounded-xl border border-[var(--nc-line)] bg-[var(--nc-card)] px-3 py-3 text-[var(--nc-text)] outline-none placeholder:text-[var(--nc-muted)] focus:border-[var(--nc-gold)]"

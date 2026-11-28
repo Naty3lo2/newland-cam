@@ -27,14 +27,21 @@ import { allowedEmails, driveConfigured } from '../lib/env'
 import {
   acceptAccessToken,
   clearSession,
+  clearSilentRedirectAttempt,
   isIos,
   isStandalone,
   loadExpiredEmail,
   loadSession,
+  loginHint,
   markSessionExpired,
+  peekSession,
   requestGoogleToken,
+  silentRedirectAttemptedAt,
+  startRedirectSignIn,
   takeRedirectResult,
 } from '../lib/auth'
+import { flushRenewWork, readRenewGate, subscribeRenewResume } from '../lib/renewGate'
+import { decideRenewal, silentRedirectBounced, type RenewCause } from '../lib/renewal'
 import type { Jobsite, JobsiteDraft, SavedNote, UploadMeta } from '../types'
 import { openDumpPicker, openTakePicker } from './pickers'
 import {
@@ -94,7 +101,8 @@ function initialAuth(): AuthState {
   if (allowedEmails().length === 0) return { status: 'needs_allowlist' }
   const session = loadSession()
   if (session) return { status: 'signed_in', email: session.email, expiresAt: session.expiresAt }
-  if (loadExpiredEmail()) return { status: 'expired' }
+  const expiredEmail = loadExpiredEmail()
+  if (expiredEmail) return { status: 'signed_in', email: expiredEmail, expiresAt: 0 }
   return { status: 'signed_out' }
 }
 
@@ -143,6 +151,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   })
   const stateRef = useRef(state)
   const pumpRef = useRef<() => Promise<void>>(async () => undefined)
+  const renewRef = useRef<(cause: RenewCause) => Promise<'none' | 'renewed' | 'deferred' | 'redirecting' | 'reconnect'>>(
+    async () => 'none',
+  )
   const syncRef = useRef<(token?: string) => Promise<void>>(async () => undefined)
   const driveRef = useRef<DriveClient | null>(null)
   const pumping = useRef(false)
@@ -183,17 +194,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       const authExpired = error instanceof DriveAuthError
       if (authExpired) {
-        markSessionExpired()
         driveRef.current = null
+        const outcome = await renewRef.current('unauthorized')
+        dispatch({ syncing: false })
+        if (outcome === 'renewed') void syncRef.current()
+        return
       }
       dispatch({
         syncing: false,
-        auth: authExpired ? { status: 'expired' } : stateRef.current.auth,
-        toast: authExpired
-          ? 'Google Drive sign-in expired. Reconnect to sync.'
-          : error instanceof Error
-            ? error.message
-            : 'Could not sync Drive folders.',
+        toast: error instanceof Error ? error.message : 'Could not sync Drive folders.',
       })
     }
   }
@@ -206,6 +215,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     pumping.current = true
     if (!driveRef.current) driveRef.current = new DriveClient(session.accessToken)
     const drive = driveRef.current
+    let restartPump = false
     try {
       for (;;) {
         if (!loadSession() || !navigator.onLine) break
@@ -287,9 +297,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
           await putUpload(updated)
           replaceUpload(updated)
           if (decision.authExpired) {
-            markSessionExpired()
             driveRef.current = null
-            dispatch({ auth: { status: 'expired' } })
+            const outcome = await renewRef.current('unauthorized')
+            if (outcome === 'renewed') restartPump = true
           }
           if (decision.retryAfter != null) {
             const wait = Math.max(500, decision.retryAfter - Date.now())
@@ -301,12 +311,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } finally {
       pumping.current = false
     }
+    if (restartPump) void pumpRef.current()
   }
 
   useLayoutEffect(() => {
     stateRef.current = state
     syncRef.current = syncFromDrive
     pumpRef.current = pump
+    renewRef.current = attemptSilentRenew
   })
 
   useEffect(() => {
@@ -357,14 +369,51 @@ export function AppProvider({ children }: { children: ReactNode }) {
           auth: { status: 'signed_out' },
           toast: 'Google sign-in could not be verified. Try connecting again.',
         })
-      } else if (loadSession()) {
-        void syncRef.current()
-        void pumpRef.current()
+      } else if (loginHint()) {
+        const peeked = peekSession()
+        const left = peeked ? peeked.expiresAt - Date.now() : 0
+        const outcome = await renewRef.current(peeked && left > 5 * 60_000 ? 'proactive' : 'foreground')
+        if ((outcome === 'none' || outcome === 'renewed') && loadSession()) {
+          void syncRef.current()
+          void pumpRef.current()
+        }
       }
     })()
     return () => {
       cancel = true
     }
+  }, [])
+
+  useEffect(() => {
+    if (state.auth.status !== 'signed_in') return
+    const session = peekSession()
+    if (!session) return
+    const wait = Math.max(0, session.expiresAt - 5 * 60_000 - Date.now())
+    const timer = window.setTimeout(() => {
+      void renewRef.current('proactive').then((outcome) => {
+        if (outcome === 'renewed') void pumpRef.current()
+      })
+    }, wait)
+    return () => window.clearTimeout(timer)
+  }, [state.auth])
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      void renewRef.current('foreground').then((outcome) => {
+        if (outcome === 'renewed' || (outcome === 'none' && loadSession())) void pumpRef.current()
+      })
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [])
+
+  useEffect(() => {
+    return subscribeRenewResume(() => {
+      void renewRef.current('foreground').then((outcome) => {
+        if (outcome === 'renewed' || (outcome === 'none' && loadSession())) void pumpRef.current()
+      })
+    })
   }, [])
 
   useEffect(() => {
@@ -890,12 +939,72 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return true
   }
 
+  async function attemptSilentRenew(
+    cause: RenewCause,
+  ): Promise<'none' | 'renewed' | 'deferred' | 'redirecting' | 'reconnect'> {
+    const gate = readRenewGate()
+    const peeked = peekSession()
+    const fresh = peeked != null && peeked.expiresAt - Date.now() > 60_000
+    const bounced = silentRedirectBounced(silentRedirectAttemptedAt(), Date.now(), fresh)
+    const decision = decideRenewal({
+      now: Date.now(),
+      expiresAt: fresh ? peeked.expiresAt : null,
+      hint: loginHint(),
+      standalone: isStandalone(),
+      foreground: document.visibilityState === 'visible',
+      recording: gate.recording,
+      unsavedText: gate.unsavedText,
+      silentFailed: bounced,
+      missingScope: stateRef.current.auth.status === 'missing_scope',
+      cause,
+    })
+    if (decision.type === 'none') return 'none'
+    if (decision.type === 'wait') return 'deferred'
+    if (decision.type === 'reconnect') {
+      clearSilentRedirectAttempt()
+      if (stateRef.current.auth.status !== 'missing_scope') markSessionExpired()
+      dispatch({
+        auth: { status: decision.prompt === 'consent' ? 'missing_scope' : 'expired' },
+      })
+      return 'reconnect'
+    }
+    if (decision.type === 'silent-redirect') {
+      await flushRenewWork()
+      startRedirectSignIn({ prompt: null, loginHint: decision.hint })
+      return 'redirecting'
+    }
+    const result = await requestGoogleToken('', decision.hint)
+    if (result.type === 'token') {
+      const accepted = await acceptAccessToken(result.accessToken, result.expiresIn, result.scope)
+      if (!accepted.ok) {
+        dispatch({
+          auth: accepted.reason === 'scope' ? { status: 'missing_scope' } : { status: 'denied', email: accepted.email ?? '' },
+        })
+        return 'reconnect'
+      }
+      clearSilentRedirectAttempt()
+      driveRef.current = null
+      dispatch({
+        auth: { status: 'signed_in', email: accepted.session.email, expiresAt: accepted.session.expiresAt },
+      })
+      return 'renewed'
+    }
+    if (result.type === 'redirect') return 'redirecting'
+    markSessionExpired()
+    dispatch({ auth: { status: 'expired' } })
+    return 'reconnect'
+  }
+
   async function signIn(prompt: 'select_account' | 'consent' = 'select_account'): Promise<void> {
     const previous = stateRef.current.auth
     dispatch({ auth: { status: 'signing_in' } })
     try {
-      const result = await requestGoogleToken(prompt)
+      const result = await requestGoogleToken(prompt, loginHint())
       if (result.type === 'redirect') return
+      if (result.type !== 'token') {
+        dispatch({ auth: previous })
+        return
+      }
       const accepted = await acceptAccessToken(result.accessToken, result.expiresIn, result.scope)
       if (!accepted.ok) {
         dispatch({

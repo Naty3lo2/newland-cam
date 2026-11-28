@@ -57,6 +57,28 @@ export function isTokenFresh(expiresAt: number, now = Date.now(), skewMs = 60_00
   return now < expiresAt - skewMs
 }
 
+/** Implicit-grant URL. Omit prompt for a silent return to the saved account. */
+export function buildAuthRedirectUrl(input: {
+  clientId: string
+  redirectUri: string
+  scope: string
+  state: string
+  prompt?: 'select_account' | 'consent' | null
+  loginHint?: string | null
+}): string {
+  const params = new URLSearchParams({
+    client_id: input.clientId,
+    redirect_uri: input.redirectUri,
+    response_type: 'token',
+    scope: input.scope,
+    include_granted_scopes: 'true',
+    state: input.state,
+  })
+  if (input.prompt) params.set('prompt', input.prompt)
+  if (input.loginHint) params.set('login_hint', input.loginHint)
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`
+}
+
 export function randomState(): string {
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
