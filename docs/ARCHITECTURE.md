@@ -1,0 +1,107 @@
+# How the app is built
+
+CUB³D Cam is a website that runs on the phone. There is no server and no client secret. The phone talks to Google directly.
+
+## Stack
+
+- React and TypeScript, built with Vite
+- Tailwind for the layout
+- A progressive web app: a manifest, a service worker, and Home Screen icons
+- Vitest for tests, oxlint for lint
+- IndexedDB (through the `idb` library) for the queue on the phone
+- `exifr` to read the camera clock and GPS from a photo
+- Google Identity Services for sign-in in a desktop browser
+- Google Drive API for folders and files
+
+The live site is GitHub Pages, under `/newland-cam/`. Local development stays at http://127.0.0.1:4731/ and does not use that subpath. Node 22 is what the deploy workflow uses.
+
+`public/robots.txt` asks search engines not to index the site. The repository itself is public. See [SECURITY.md](SECURITY.md).
+
+## Folder map
+
+- `src/config/brand.ts` — the company settings. This is the white-label point.
+- `src/components/` — the screens: camera, jobs, uploads, notes, and sheets.
+- `src/state/` — the shared app state.
+- `src/lib/` — sign-in, Drive, the queue, photos, notes, and job names.
+- `src/lib/drive.ts` — Drive calls, including the delete safeguard.
+- `public/` — icons and `robots.txt`.
+- `scripts/generate-assets.py` — rebuilds the Home Screen icons from the colors in `brand.ts`.
+- `.github/workflows/deploy.yml` — tests, builds, and publishes when `main` changes.
+
+## From the phone to Drive
+
+```mermaid
+flowchart LR
+  phone[Phone] --> queue[Queue saved on the phone]
+  queue --> drive[Company Google Drive]
+  drive --> job[One job folder]
+  job --> slots[Before, Progress, After, Uncategorized, Notes]
+```
+
+A photo is taken in the app, or chosen from the camera roll. A note is spoken or typed. The original file is stored in the queue on the phone. Losing signal does not drop a file that was already queued.
+
+When the person is signed in, the app uploads into this tree. Names come from `brand.ts`. The job folder name looks like `2026-11 Example Client - 100 Main St - Kitchen`. The job type is required.
+
+```text
+Company folder
+  Jobs
+    Year-month Client - Street - Type
+      Before
+      Progress
+      After
+      Uncategorized
+      Jobsite Notes
+```
+
+The app matches folders that already exist. Differences in capital letters or dashes do not create a second folder. The same photo bytes are not uploaded twice to the same job.
+
+## Sign-in
+
+Sign-in uses Google's implicit flow. The browser receives an access token in the page address. The app never exchanges a code, and it never uses a client secret. Because of that, there is no refresh token.
+
+The token lasts about one hour. The app treats it as due five minutes early, and as expired one minute early.
+
+Quiet renewal:
+
+- It needs the saved Google account. That address is only a hint for Google. It is stored on the phone.
+- On a normal browser it uses Google Identity Services with no prompt.
+- On the iPhone Home Screen icon it redirects to Google and comes back, also with no prompt. A bounce back in under 20 seconds, with no token, counts as a failed quiet try.
+- It waits while a recording is open, or while a note or form has unsaved text.
+- A timer while the app is in the background does not start a renewal. Coming back to the app can.
+- If the quiet try fails, or Drive was not granted, the person has to tap reconnect.
+- Queued uploads stay queued until a renewal actually lands. Then they retry.
+
+Testing mode at Google can still require a fresh grant about once a week. That is separate from the hourly token. See [GOOGLE_CLOUD.md](GOOGLE_CLOUD.md).
+
+## Delete safeguard
+
+**NEVER LOOSEN this rule.**
+
+The app can move a file to Drive's trash. It cannot permanently delete, and it must not trash a folder or a file it did not create.
+
+Every upload writes private Drive `appProperties`: `createdBy` is `newland-cam`, plus an app version and a source. Only this OAuth client can read the private values it wrote.
+
+`trashFile` in `src/lib/drive.ts`:
+
+1. Reads the file again, including its type and `appProperties`.
+2. If that read fails, or the reply is incomplete, it stops. Nothing is trashed.
+3. If the item is a folder, it stops.
+4. If `createdBy` is not `newland-cam`, it stops.
+5. Only then does it set `trashed` to true.
+
+An older file from this app can receive the `createdBy` stamp only when its private properties already show this app's source, a full content hash, and a jobsite folder id. If that stamp fails, the file stays untrashed.
+
+Do not skip the fresh read, do not trash folders, and do not trash from a filename guess.
+
+## White-label point
+
+`src/config/brand.ts` is how a company is customized. It holds the company name, app name, colors, Drive folder names, photo tags, speech language, how far a GPS pin can sit from a jobsite, and the Google scopes.
+
+It does not hold email addresses. Those are the `VITE_ALLOWED_EMAILS` variable. See [GOOGLE_CLOUD.md](GOOGLE_CLOUD.md).
+
+Still fixed outside `brand.ts`, and still planned as per-client settings:
+
+- A logo. Icons today are drawn from the colors by `scripts/generate-assets.py`.
+- Note types. They are the fixed list in `src/lib/jobName.ts` (site walk, measurements, client ask, scope change, progress).
+
+Job types (Bathroom, Kitchen, Addition, ADU, Remodel) are also fixed in `src/lib/jobName.ts`. Moving those into `brand.ts` is not decided yet.

@@ -1,15 +1,16 @@
 # Set up Newland Cam
 
-This is the path from an empty Google Cloud project to Ryan’s iPhone sending real jobsite photos into Newland’s Drive. Do the steps in order. The app will not pretend a photo was uploaded before this is done.
+The map of the project is in the [README](README.md). This page is the Google and iPhone setup. The picture of what is already configured is in [docs/GOOGLE_CLOUD.md](docs/GOOGLE_CLOUD.md).
+
+This is the path from an empty Google Cloud project to a phone sending real jobsite photos into that company's Drive. Do the steps in order. The app will not pretend a photo was uploaded before this is done.
 
 You need:
 
-- A Google account you control (Nataly’s is the right one for setup)
-- The Google accounts Ryan and Nataly will sign in with
-- A place to host a static website (Cloudflare Pages or Netlify are enough)
-- Ryan’s iPhone, and yours, for the last check
+- Nataly's Google account. She owns the one Google Cloud project, the one OAuth client, and the hosting.
+- The Google accounts that will sign in. Each person uses their own account. Their files stay in their own Drive.
+- Ryan's iPhone, and yours, for the last check.
 
-There is no client secret. Do not download one, and do not put one in `.env` or in the code.
+The live site is already on GitHub Pages. There is no client secret. Do not download one, and do not put one in `.env` or in the code.
 
 ## 1. Create the Google Cloud project
 
@@ -26,6 +27,8 @@ There is no client secret. Do not download one, and do not put one in `.env` or 
 ## 3. Configure the OAuth consent screen
 
 This screen is the real lock on who can sign in. The email list inside the app is a second check. Google’s test-user list is the one a stranger cannot bypass by editing the JavaScript.
+
+The current decision is to stay in **Testing**. The Internal steps below are only if the company is on Google Workspace and you choose that on purpose. Verify in the Google console which one is actually selected. See [docs/GOOGLE_CLOUD.md](docs/GOOGLE_CLOUD.md).
 
 **If Newland uses Google Workspace**
 
@@ -206,14 +209,14 @@ Sign in from that Home Screen icon, not only from the Safari tab. iOS keeps the 
 - **Capture time.** The filename and the Drive description use the camera clock. Drive’s own “created” time is when the upload finished. When the photo includes a timezone offset, the app also tries to set Drive’s modified time to the capture time. If Drive rejects that field, the upload is retried without it. The filename still has the clock time.
 - **Duplicates.** The same bytes are not uploaded twice to the same jobsite. The check is a SHA-256 stored on the phone and in the file’s private Drive app properties, so a new phone signed into the same Drive still skips a photo that is already there. The same photo can be sent to two different jobsites on purpose.
 - **Offline.** The queue is in IndexedDB. Closing the app or losing signal does not drop a photo that was already queued. Failed items stay in **Uploads** with a retry button. Drafts that were never sent stay there too.
-- **Sign-in length.** The Google access token lasts about an hour. There is no refresh token, because a refresh token would require a client secret. When it expires, Ryan taps reconnect. Queued photos stay on the phone. In Testing mode, expect the weekly reconnect described above.
+- **Sign-in length.** The Google access token lasts about an hour. There is no refresh token, because a refresh token would require a client secret. About five minutes before it expires, the app tries to renew it quietly with the saved Google account. It waits if a recording or an unsaved note is open. If the quiet try fails, the person taps reconnect. Queued photos stay on the phone until that succeeds. In Testing mode, Google still asks for a fresh grant about once a week. That weekly step is separate from the hourly token.
 - **Shared drives.** Listing and upload include shared-drive support. The signed-in account still needs permission to see the company folder and add files to it.
 - **Two company folders.** If Drive has two folders with the same company name, the app uses the one that already contains `Jobs` and says so on the Jobs tab. It does not create a third.
 - **Secure context.** Hashing and the camera need HTTPS or localhost. A random `http://192.168…` address will not do.
 
 ## Rebrand for another CUB³D client
 
-Edit `src/config/brand.ts` only for the name, colors, Drive root folder, tag names, and GPS match distance. Put that client’s emails in the `VITE_ALLOWED_EMAILS` repository variable for their deploy. Do not commit their addresses.
+Edit `src/config/brand.ts` only for the name, colors, Drive root folder, tag names, and GPS match distance. Put that company’s allowed accounts in the `VITE_ALLOWED_EMAILS` repository variable for their deploy. Do not commit their addresses.
 
 Regenerate the home-screen icons after a color change:
 
@@ -221,7 +224,7 @@ Regenerate the home-screen icons after a color change:
 python3 scripts/generate-assets.py
 ```
 
-Give that client their own Google Cloud project, their own client ID, and their own website. They keep their Drive. You keep the code.
+Nataly keeps the one Google Cloud project, the one OAuth client, and the hosting. A new company does not get its own Google Cloud project or its own copy of this repository. People at that company sign in with their own Google accounts, and their photos stay in their own Drive. You keep the code.
 
 ## If something fails
 
