@@ -18,8 +18,17 @@ import { DriveClient, type DriveListedFile } from '../lib/drive'
 import { nearestJobsite } from '../lib/geo'
 import { buildNoteAudioUpload, buildNoteUpload, buildPhotoUpload } from '../lib/ingest'
 import { buildNoteAudioFilename, formatLocalStamp } from '../lib/filename'
-import { stampMissingJobIds } from '../lib/jobFolderMeta'
-import { mergeDriveJobsites, remapJobsiteId, stableIdChanges } from '../lib/mergeJobsites'
+import { stampMissingJobIds, type JobStatus } from '../lib/jobFolderMeta'
+import {
+  OFFLINE_STATUS_MESSAGE,
+  STATUS_UNSAVED_MESSAGE,
+  SYNC_STATUS_UNREAD_MESSAGE,
+  activeJobs,
+  changeJobStatus,
+  isActiveJob,
+  syncJobsFromFolders,
+} from '../lib/jobVisibility'
+import { remapJobsiteId, stableIdChanges } from '../lib/mergeJobsites'
 import { jobNamePool, findSimilarJob } from '../lib/jobName'
 import { cleanFolderName, normalizeName } from '../lib/normalize'
 import { classifyUploadError, DriveAuthError } from '../lib/queuePolicy'
@@ -179,8 +188,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (brand.features.archiveHide) {
         folders = await stampMissingJobIds(drive, stateRef.current.jobsites, folders, () => crypto.randomUUID())
       }
-      const merged = mergeDriveJobsites(stateRef.current.jobsites, folders, Date.now(), () => crypto.randomUUID())
-      const changes = stableIdChanges(stateRef.current.jobsites, merged)
+      const synced = syncJobsFromFolders(
+        stateRef.current.jobsites,
+        folders,
+        Date.now(),
+        () => crypto.randomUUID(),
+        brand.features.archiveHide,
+      )
+      const changes = stableIdChanges(stateRef.current.jobsites, synced.jobs)
       let uploads = stateRef.current.uploads
       let savedNotes = stateRef.current.savedNotes
       let activeJobsiteId = stateRef.current.activeJobsiteId
@@ -197,18 +212,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
         editJobsiteId = remapJobsiteId(editJobsiteId, changes)
         jobFolderId = remapJobsiteId(jobFolderId, changes)
       }
-      await Promise.all(merged.map((jobsite) => putJobsite(jobsite)))
-      const added = merged.length - stateRef.current.jobsites.length
+      if (brand.features.archiveHide && activeJobsiteId) {
+        const selected = synced.jobs.find((job) => job.id === activeJobsiteId)
+        if (!selected || !isActiveJob(selected, true)) {
+          if (localStorage.getItem(LAST_KEY) === activeJobsiteId) localStorage.removeItem(LAST_KEY)
+          activeJobsiteId = null
+        }
+      }
+      await Promise.all(synced.jobs.map((jobsite) => putJobsite(jobsite)))
+      const added = synced.jobs.length - stateRef.current.jobsites.length
+      const statusNote = synced.unread > 0 ? SYNC_STATUS_UNREAD_MESSAGE : null
+      const driveInfo = [inspected.info, statusNote].filter((item): item is string => Boolean(item)).join(' ') || null
+      const syncedLabel =
+        inspected.folders.length > 0
+          ? `Synced ${inspected.folders.length} jobsite folder${inspected.folders.length === 1 ? '' : 's'} from Drive.`
+          : inspected.info ?? (added > 0 ? 'Jobsites updated from Drive.' : 'Drive folders checked.')
       dispatch({
-        jobsites: merged.sort((a, b) => b.lastUsedAt - a.lastUsedAt),
+        jobsites: synced.jobs.sort((a, b) => b.lastUsedAt - a.lastUsedAt),
         syncing: false,
         driveWarning: inspected.warning,
-        driveInfo: inspected.info,
-        ...(changes.length > 0 ? { uploads, savedNotes, activeJobsiteId, editJobsiteId, jobFolderId } : {}),
-        toast:
-          inspected.folders.length > 0
-            ? `Synced ${inspected.folders.length} jobsite folder${inspected.folders.length === 1 ? '' : 's'} from Drive.`
-            : inspected.info ?? (added > 0 ? 'Jobsites updated from Drive.' : 'Drive folders checked.'),
+        driveInfo,
+        activeJobsiteId,
+        ...(changes.length > 0 ? { uploads, savedNotes, editJobsiteId, jobFolderId } : {}),
+        toast: statusNote ? `${syncedLabel} ${statusNote}` : syncedLabel,
       })
     } catch (error) {
       const authExpired = error instanceof DriveAuthError
@@ -346,7 +372,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const [jobsites, uploads, savedNotes] = await Promise.all([listJobsites(), listUploads(), listSavedNotes()])
       if (cancel) return
       const storedId = localStorage.getItem(LAST_KEY)
-      const active = jobsites.some((jobsite) => jobsite.id === storedId) ? storedId : null
+      const storedJob = storedId ? (jobsites.find((jobsite) => jobsite.id === storedId) ?? null) : null
+      const active = storedJob && isActiveJob(storedJob, brand.features.archiveHide) ? storedJob.id : null
+      if (storedId && !active) localStorage.removeItem(LAST_KEY)
       dispatch({
         jobsites,
         uploads,
@@ -481,7 +509,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (state.geo.status !== 'ready') return
-    const nearest = nearestJobsite(state.jobsites, state.geo, brand.matchRadiusMeters)
+    const nearest = nearestJobsite(activeJobs(state.jobsites, brand.features.archiveHide), state.geo, brand.matchRadiusMeters)
     if (!state.activeJobsiteId && nearest) {
       rememberSelection(nearest.jobsite.id, 'gps')
       dispatch({ activeJobsiteId: nearest.jobsite.id, selectionSource: 'gps', nearby: null })
@@ -499,6 +527,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         Math.abs(nextNearby.distanceMeters - state.nearby.distanceMeters) < 1)
     if (!same) dispatch({ nearby: nextNearby })
   }, [state.geo, state.jobsites, state.activeJobsiteId, state.nearby])
+
+  useEffect(() => {
+    if (!brand.features.archiveHide || state.jobsites.length === 0 || !state.activeJobsiteId) return
+    const current = state.jobsites.find((job) => job.id === state.activeJobsiteId)
+    if (current && isActiveJob(current, true)) return
+    if (localStorage.getItem(LAST_KEY) === state.activeJobsiteId) localStorage.removeItem(LAST_KEY)
+    dispatch({ activeJobsiteId: null, selectionSource: null })
+  }, [state.jobsites, state.activeJobsiteId])
 
   function revokePreviews(urls: Record<string, string>): void {
     for (const url of Object.values(urls)) {
@@ -539,7 +575,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return
     }
     const jobsite = current.jobsites.find((item) => item.id === id)
-    if (!jobsite) return
+    if (!jobsite || !isActiveJob(jobsite, brand.features.archiveHide)) return
     const updated = { ...jobsite, lastUsedAt: Date.now() }
     void putJobsite(updated)
     rememberSelection(id, 'manual')
@@ -616,6 +652,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       driveFolderId: existing?.driveFolderId ?? null,
       driveFolderName,
       driveWebViewLink,
+      status: existing?.status,
       createdAt: existing?.createdAt ?? now,
       lastUsedAt: now,
     }
@@ -680,7 +717,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const file = files[0]
     if (!file) return
     const current = stateRef.current
-    const selected = current.jobsites.find((item) => item.id === current.activeJobsiteId) ?? null
+    const selectedRaw = current.jobsites.find((item) => item.id === current.activeJobsiteId) ?? null
+    const selected = selectedRaw && isActiveJob(selectedRaw, brand.features.archiveHide) ? selectedRaw : null
     if (!selected) {
       dispatch({ toast: 'Choose a jobsite before taking photos.', overlay: 'jobsites', intent: 'take' })
       return
@@ -690,7 +728,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       file,
       mode: 'capture',
       device: devicePoint(current.geo),
-      jobsites: current.jobsites,
+      jobsites: activeJobs(current.jobsites, brand.features.archiveHide),
       selected,
       tag: current.tag,
       batchId,
@@ -719,7 +757,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (files.length === 0) return
     const batchId = crypto.randomUUID()
     const current = stateRef.current
-    const selected = current.jobsites.find((item) => item.id === current.activeJobsiteId) ?? null
+    const selectedRaw = current.jobsites.find((item) => item.id === current.activeJobsiteId) ?? null
+    const selected = selectedRaw && isActiveJob(selectedRaw, brand.features.archiveHide) ? selectedRaw : null
     const metas: UploadMeta[] = []
     const previews: Record<string, string> = {}
     let skipped = 0
@@ -732,7 +771,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         file,
         mode: 'dump',
         device: null,
-        jobsites: stateRef.current.jobsites,
+        jobsites: activeJobs(stateRef.current.jobsites, brand.features.archiveHide),
         selected,
         tag: stateRef.current.tag,
         batchId,
@@ -891,7 +930,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       dispatch({ toast: 'Write or dictate a note first.' })
       return false
     }
-    const jobsite = stateRef.current.jobsites.find((item) => item.id === stateRef.current.activeJobsiteId)
+    const jobsiteRaw = stateRef.current.jobsites.find((item) => item.id === stateRef.current.activeJobsiteId) ?? null
+    const jobsite = jobsiteRaw && isActiveJob(jobsiteRaw, brand.features.archiveHide) ? jobsiteRaw : null
     if (!jobsite) {
       dispatch({ toast: 'Choose a jobsite for this note.', overlay: 'jobsites', intent: 'voice' })
       return false
@@ -1219,7 +1259,77 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!url) dispatch({ toast: 'Opened the folder address. Connect Google Drive if the page asks you to sign in.' })
   }
 
-  const activeJobsite = state.jobsites.find((jobsite) => jobsite.id === state.activeJobsiteId) ?? null
+  async function setJobStatus(id: string, next: JobStatus): Promise<void> {
+    if (!brand.features.archiveHide) return
+    const commit = async (job: Jobsite, status: JobStatus): Promise<void> => {
+      const updated: Jobsite = { ...job, status }
+      await putJobsite(updated)
+      const leaving = status !== 'active'
+      if (leaving && localStorage.getItem(LAST_KEY) === id) localStorage.removeItem(LAST_KEY)
+      dispatch((snapshot) => ({
+        jobsites: snapshot.jobsites.map((item) => (item.id === id ? updated : item)),
+        activeJobsiteId: leaving && snapshot.activeJobsiteId === id ? null : snapshot.activeJobsiteId,
+        selectionSource: leaving && snapshot.activeJobsiteId === id ? null : snapshot.selectionSource,
+        editJobsiteId: leaving && snapshot.overlay === 'edit' && snapshot.editJobsiteId === id ? null : snapshot.editJobsiteId,
+        overlay: leaving && snapshot.overlay === 'edit' && snapshot.editJobsiteId === id ? null : snapshot.overlay,
+        toast:
+          status === 'archived'
+            ? 'Archived. The Drive folder stays where it is.'
+            : status === 'hidden'
+              ? 'Hidden from the app. The Drive folder stays where it is.'
+              : 'This job is active again.',
+      }))
+    }
+    const apply = async (allowRenew: boolean): Promise<void> => {
+      const current = stateRef.current
+      const job = current.jobsites.find((item) => item.id === id)
+      if (!job) return
+      if (!current.online) {
+        dispatch({ toast: OFFLINE_STATUS_MESSAGE })
+        return
+      }
+      const session = loadSession()
+      if (!session || current.auth.status !== 'signed_in') {
+        dispatch({ toast: 'Connect Google Drive before changing archive or hide. Nothing was changed.' })
+        return
+      }
+      const drive = driveRef.current ?? new DriveClient(session.accessToken)
+      driveRef.current = drive
+      try {
+        const result = await changeJobStatus({
+          enabled: true,
+          online: true,
+          job,
+          next,
+          uploads: current.uploads,
+          now: Date.now(),
+          drive,
+        })
+        if (!result.ok) {
+          dispatch({ toast: result.message })
+          return
+        }
+        await commit(job, result.status)
+      } catch (error) {
+        if (error instanceof DriveAuthError && allowRenew) {
+          driveRef.current = null
+          const outcome = await renewRef.current('unauthorized')
+          if (outcome === 'renewed') {
+            await apply(false)
+            return
+          }
+          if (outcome === 'redirecting') return
+          dispatch({ toast: 'Google Drive sign-in expired. Reconnect, then try again. Nothing was changed.' })
+          return
+        }
+        dispatch({ toast: STATUS_UNSAVED_MESSAGE })
+      }
+    }
+    await apply(true)
+  }
+
+  const matchedJobsite = state.jobsites.find((jobsite) => jobsite.id === state.activeJobsiteId) ?? null
+  const activeJobsite = matchedJobsite && isActiveJob(matchedJobsite, brand.features.archiveHide) ? matchedJobsite : null
   const editJobsite = state.jobsites.find((jobsite) => jobsite.id === state.editJobsiteId) ?? null
   const connection = connectionBanner(state.auth.status)
 
@@ -1300,6 +1410,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       listJobDriveFiles,
       trashJobDriveFiles,
       openJobsiteDrive,
+      setJobStatus,
       signIn,
       signOut,
       syncDrive: () => syncRef.current(),

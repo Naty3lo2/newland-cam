@@ -25,6 +25,7 @@ The live site is GitHub Pages, under `/newland-cam/`. Local development stays at
 - `src/lib/` — sign-in, Drive, the queue, photos, notes, and job names.
 - `src/lib/drive.ts` — Drive calls, including the delete safeguard.
 - `src/lib/jobFolderMeta.ts` — the shared job id, archive/hide status, and the uploading marker. Writes stay off while `features.archiveHide` is false.
+- `src/lib/jobVisibility.ts` — which jobs are active, archived, or hidden, and the rules for changing that status.
 - `public/` — icons and `robots.txt`.
 - `scripts/generate-assets.py` — rebuilds the Home Screen icons from the colors in `brand.ts`.
 - `.github/workflows/deploy.yml` — tests, builds, and publishes when `main` changes.
@@ -66,11 +67,29 @@ A job folder can carry private Drive `appProperties`. Only this OAuth client can
 
 Two phones can write a job id at the same moment. Each phone reads the folder again after its write and keeps the id that is stored. It keeps that stored id when it differs from the one it just proposed. The next sync reads the folder again, so both phones end on the id the folder holds.
 
-`features.archiveHide` in `src/config/brand.ts` is false. While it is false, the app does not write these keys. Merge still prefers a `jobId` when a folder already has one.
+`features.archiveHide` in `src/config/brand.ts` is the switch. Newland's file has it on. While it is off, the app does not write these keys, and the Jobs screen stays one list. Merge still prefers a `jobId` when a folder already has one.
 
 These keys are separate from the `createdBy` stamp on uploaded files. `trashFile` still refuses every folder. See the delete safeguard below.
 
-The upload marker is set and cleared around the send in `src/lib/sendToDrive.ts` when the switch is on. A marker failure does not fail the upload. The helpers are in `src/lib/jobFolderMeta.ts` and `src/lib/drive.ts`. Nothing on screen reads them yet.
+The upload marker is set before a file is sent and cleared when that send finishes or fails, in `src/lib/sendToDrive.ts`. A crash leaves the marker until it is older than 15 minutes. A marker failure does not fail the upload.
+
+## Archive and hide
+
+Archive and Hide are on Edit jobsite. Archive sets `status` to `archived`. Hide sets it to `hidden`. Restore and Unhide set it back to `active`. The only Drive change is that status value. The folder stays where it is. Files are not moved, renamed, or trashed. There is no "copy photos to Ready for Social Media" step.
+
+The Jobs screen lists active jobs. Archived jobs and hidden jobs are separate sections, closed until someone opens them. The job picker, the nearby pin, and photo matching use the active list, so a hidden or archived job is not offered for new photos.
+
+The phone also stores the last status it confirmed, on the jobsite saved on the phone. Sync reads each folder's status and copies it:
+
+- Archived and hidden jobs stay out of the active list. Sync does not put them back.
+- A status changed on one phone shows on the other after Sync.
+- If a status cannot be read, that job keeps the last status stored on the phone. The Jobs screen says so. The app does not guess that the job is active.
+
+Archive, Hide, Restore, and Unhide need a connection, because the status is written to Drive. Offline, they stop and leave the job as it was.
+
+They also stop while uploads for that job are still going. That means this phone's queue has a pending or in-progress item for the job, or the folder's uploading marker is newer than 15 minutes. The message is: "Uploads are still going for this job. Try again when they finish."
+
+Signed-in people on the allowlist can use these actions. This does not add roles.
 
 ## Sign-in
 
@@ -112,7 +131,7 @@ Do not skip the fresh read, do not trash folders, and do not trash from a filena
 
 ## White-label point
 
-`src/config/brand.ts` is how a company is customized. It holds the company name, app name, colors, Drive folder names, photo tags, speech language, how far a GPS pin can sit from a jobsite, the Google scopes, and per-company switches such as `features.archiveHide`.
+`src/config/brand.ts` is how a company is customized. It holds the company name, app name, colors, Drive folder names, photo tags, speech language, how far a GPS pin can sit from a jobsite, the Google scopes, and per-company switches such as `features.archiveHide`. Newland's Archive & Hide switch is on. Another company turns it on or off in that same file.
 
 It does not hold email addresses. Those are the `VITE_ALLOWED_EMAILS` variable. See [GOOGLE_CLOUD.md](GOOGLE_CLOUD.md).
 

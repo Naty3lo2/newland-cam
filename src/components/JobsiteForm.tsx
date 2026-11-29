@@ -1,5 +1,6 @@
 import { LocateFixed } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { brand } from '../config/brand'
 import { setRenewBlock } from '../lib/renewGate'
 import { reverseGeocode } from '../lib/geocode'
 import {
@@ -12,11 +13,12 @@ import {
   parseJobName,
   type JobType,
 } from '../lib/jobName'
+import type { JobStatus } from '../lib/jobFolderMeta'
 import { useApp } from '../state/useApp'
 import { Sheet } from './Sheet'
 
 export function JobsiteForm() {
-  const { editJobsite, jobsites, saveJobsite, removeJobsite, closeOverlay, uploads, loadDriveJobNames } = useApp()
+  const { editJobsite, jobsites, saveJobsite, removeJobsite, closeOverlay, uploads, loadDriveJobNames, setJobStatus } = useApp()
   const parsed = editJobsite ? parseJobName(editJobsite.name) : null
   const [month, setMonth] = useState(() => parsed?.month ?? currentJobMonth(new Date()))
   const [client, setClient] = useState(parsed?.client ?? '')
@@ -32,6 +34,7 @@ export function JobsiteForm() {
   const [driveNames, setDriveNames] = useState<string[] | null>(null)
   const [driveNote, setDriveNote] = useState('')
   const [dirty, setDirty] = useState(false)
+  const [statusBusy, setStatusBusy] = useState(false)
 
   useEffect(() => {
     setRenewBlock({ unsavedForm: dirty })
@@ -123,6 +126,18 @@ export function JobsiteForm() {
       (item) =>
         item.jobsiteId === editJobsite.id && item.status !== 'done' && item.status !== 'duplicate',
     )
+
+  async function changeStatus(next: JobStatus) {
+    if (!editJobsite || statusBusy) return
+    setStatusBusy(true)
+    try {
+      await setJobStatus(editJobsite.id, next)
+    } finally {
+      setStatusBusy(false)
+    }
+  }
+
+  const jobStatus = editJobsite?.status ?? 'active'
 
   return (
     <Sheet
@@ -271,6 +286,57 @@ export function JobsiteForm() {
         <p className="mt-4 text-[13px] leading-snug text-[var(--nc-muted)]">
           Drive folder: {editJobsite.driveFolderName || editJobsite.name}. Saving a new name renames that folder too.
         </p>
+      )}
+      {brand.features.archiveHide && editJobsite && (
+        <div className="mt-6">
+          <p className="text-[13px] leading-snug text-[var(--nc-muted)]">
+            Archive and hide leave the Drive folder where it is. They do not move or delete files.
+          </p>
+          {jobStatus === 'active' && (
+            <>
+              <button
+                type="button"
+                data-testid="archive-jobsite"
+                disabled={statusBusy}
+                onClick={() => void changeStatus('archived')}
+                className="pressable mt-3 min-h-12 w-full rounded-xl border border-[var(--nc-line)] text-[15px] font-medium disabled:opacity-50"
+              >
+                Archive jobsite
+              </button>
+              <button
+                type="button"
+                data-testid="hide-jobsite"
+                disabled={statusBusy}
+                onClick={() => void changeStatus('hidden')}
+                className="pressable mt-2 min-h-12 w-full rounded-xl border border-[var(--nc-line)] text-[15px] font-medium disabled:opacity-50"
+              >
+                Hide from app
+              </button>
+            </>
+          )}
+          {jobStatus === 'archived' && (
+            <button
+              type="button"
+              data-testid="restore-jobsite"
+              disabled={statusBusy}
+              onClick={() => void changeStatus('active')}
+              className="pressable mt-3 min-h-12 w-full rounded-xl border border-[var(--nc-line)] text-[15px] font-medium disabled:opacity-50"
+            >
+              Restore
+            </button>
+          )}
+          {jobStatus === 'hidden' && (
+            <button
+              type="button"
+              data-testid="unhide-jobsite"
+              disabled={statusBusy}
+              onClick={() => void changeStatus('active')}
+              className="pressable mt-3 min-h-12 w-full rounded-xl border border-[var(--nc-line)] text-[15px] font-medium disabled:opacity-50"
+            >
+              Unhide
+            </button>
+          )}
+        </div>
       )}
       {canRemove && editJobsite && (
         <button

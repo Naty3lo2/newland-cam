@@ -4,7 +4,8 @@ The version in `package.json` is `1.0.0`. The build id the app can show is the s
 
 ## Unreleased
 
-- Archive & Hide data foundation, behind `features.archiveHide` (off). A job folder can store a shared job id, a status (`active`, `archived`, or `hidden`), and an uploading marker in private Drive appProperties. Nothing on screen changes while the switch is off. The delete safeguard is unchanged.
+- Archive and Hide on the Jobs screen. `features.archiveHide` is on for Newland. Archive, Hide, Restore, and Unhide write the job folder status and leave the folder where it is. Sync keeps that status across phones. A status Drive could not read leaves the job as it was. The actions wait while uploads for that job are still going, and they wait while the phone is offline. The delete safeguard is unchanged.
+- Archive & Hide data foundation, behind `features.archiveHide`. A job folder can store a shared job id, a status (`active`, `archived`, or `hidden`), and an uploading marker in private Drive appProperties. The delete safeguard is unchanged.
 - The sign-in allowlist is no longer stored in the repository. The deploy build reads `VITE_ALLOWED_EMAILS` from a GitHub Actions repository variable, and it refuses to publish when that variable is empty. Commits `54f2b86` and `02d18dc`.
 - Added the project knowledge base under `docs/`, plus `AGENTS.md`, issue templates, and a pull request template.
 

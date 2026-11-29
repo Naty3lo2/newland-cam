@@ -4,6 +4,7 @@ import type { NoteTypeSlug } from '../lib/jobName'
 import type { DriveListedFile } from '../lib/drive'
 import type { Jobsite, JobsiteDraft, SavedNote, UploadMeta } from '../types'
 import type { Tag } from '../config/brand'
+import type { JobStatus } from '../lib/jobFolderMeta'
 
 export type TabId = 'camera' | 'jobs' | 'uploads'
 export type Intent = 'take' | 'dump' | 'voice'
@@ -85,6 +86,7 @@ export type AppApi = {
   listJobDriveFiles: (jobsiteId: string) => Promise<{ ok: true; files: DriveListedFile[] } | { ok: false; message: string }>
   trashJobDriveFiles: (ids: string[]) => Promise<{ trashed: number; failed: string[] }>
   openJobsiteDrive: (id: string) => Promise<void>
+  setJobStatus: (id: string, status: JobStatus) => Promise<void>
   signIn: (prompt?: 'select_account' | 'consent') => Promise<void>
   signOut: () => void
   syncDrive: () => Promise<void>
