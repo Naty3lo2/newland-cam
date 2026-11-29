@@ -78,7 +78,7 @@ Newland Cam asks for two scopes:
 `drive` is the narrowest scope that can both:
 
 - list and match the folders that are already in Drive (case and dash differences do not create a duplicate)
-- upload the original photo bytes into the matching `Before`, `Progress`, `After`, `Uncategorized`, or `Jobsite Notes` folder
+- upload the original photo bytes into the matching `Before`, `Progress`, `After`, `Photos`, or `Jobsite Notes` folder
 
 The app never changes sharing. It does not call the permissions API, and it does not create “anyone with the link” access. A new file stays as private as the folder it lands in. If that folder is already shared with the office, the new photo inherits that sharing. That is Drive’s normal behavior, not a public link.
 
@@ -134,11 +134,15 @@ Add a jobsite, pin it with **Pin where I’m standing**, take or dump a photo, a
 Newland General Construction
   Jobs
     Your project name
-      Before | Progress | After | Uncategorized
+      Before | Progress | After | Photos
       Jobsite Notes
 ```
 
 The first upload creates any of those folders that are missing. It will not create a second folder when one already matches, including differences like `before` vs `Before`.
+
+Photos is the folder for a picture that was not tagged Before, Progress, or After. The first time the app sends a file to a job, or opens that job's file list, it renames a folder directly inside the job named Uncategorized to Photos, when Photos is not already there. Capital letters and extra spaces do not matter. The photos stay in the folder. If the job already has both folders, both stay: nothing is merged or deleted. If the rename does not succeed, untagged photos keep going into Uncategorized and Photos is not created.
+
+Ryan's Front Desk and Estimator bots read these job folders. They should look for Photos first, and if it is missing, use Uncategorized. They should not assume the two folders were merged. If both are present, photos may be in either one.
 
 Confirm the file is not shared as “Anyone with the link”. The filename starts with the camera clock, then a short content hash, for example `20240615-083045_ab12cd34.jpg`. The description on the Drive file repeats the capture time, jobsite, tag, GPS source, and full SHA-256.
 

@@ -5,7 +5,7 @@ Three lists. Built is in the code today. In testing is the field trial. Planned 
 ## Built
 
 - Take photos, or dump them from the camera roll, and keep the original file.
-- Tags: Before, Progress, After, and Uncategorized.
+- Tags: Before, Progress, and After. A photo with no tag goes in Photos.
 - A queue on the phone that survives a closed app or a lost signal.
 - Upload into the company Drive, matching folders that already exist.
 - Job folder names with a required type, and a warning when a similar job name already exists.
@@ -25,6 +25,7 @@ Nataly, Ryan, and Jamie are trying the app on real jobs. The live site is https:
 - Archive & Hide. Edit jobsite can archive a job or hide it from the app. The Jobs screen lists active jobs, with Archived and Hidden sections for restore and unhide. The Drive folder stays where it is. `features.archiveHide` is on in `src/config/brand.ts` for Newland. See [decisions/2026-11-29-archive-hide-on-the-jobs-screen.md](decisions/2026-11-29-archive-hide-on-the-jobs-screen.md).
 - The Home Screen icon is Newland's logo on a charcoal square (`#11161c`). A company with no logo in `appIcon` keeps the gold camera. iPhones keep the previous icon until it is deleted from the Home Screen and added again in Safari. See [decisions/2026-11-28-company-logo-app-icon.md](decisions/2026-11-28-company-logo-app-icon.md).
 - The Camera tab layout. The order is jobsite, photo category, Take Photos, Upload Photos, then the voice note. The camera-roll button says Upload Photos. Signed in, Camera says Connected to Google Drive. A connection problem still shows the full warning, at the bottom of Camera and at the top of Jobs and Uploads. See [decisions/2026-11-29-camera-tab-layout.md](decisions/2026-11-29-camera-tab-layout.md).
+- Untagged photos go in a folder named Photos. The first upload to a job, or listing that job's files, renames a direct child folder named Uncategorized to Photos when Photos is not already there. If both folders exist, they stay as they are. See [decisions/2026-11-29-untagged-folder-photos.md](decisions/2026-11-29-untagged-folder-photos.md).
 
 Unverified: Jamie is not named in the repository. Nataly and Ryan are named in [SETUP.md](../SETUP.md).
 

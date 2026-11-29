@@ -1,4 +1,4 @@
-import { brand } from '../config/brand'
+import { brand, resolveTag } from '../config/brand'
 import { formatDistance } from '../lib/geo'
 import type { UploadMeta } from '../types'
 import { useApp } from '../state/useApp'
@@ -97,7 +97,9 @@ export function DumpReview() {
                 })}
               </div>
               <p className="mt-1 text-[12px] text-[var(--nc-muted)]">
-                {sample.tag === brand.defaultTag ? 'Untagged photos save to Uncategorized.' : `Saves to ${sample.tag}`}
+                {resolveTag(sample.tag) === brand.defaultTag
+                  ? `Untagged photos save to ${brand.defaultTag}.`
+                  : `Saves to ${resolveTag(sample.tag)}`}
               </p>
               <div className="mt-3 grid grid-cols-3 gap-2">
                 {items.map((photo) => (

@@ -1,4 +1,4 @@
-import { brand, type Tag } from '../config/brand'
+import { brand, resolveTag, type Tag } from '../config/brand'
 import type { UploadMeta } from '../types'
 
 /** Private Drive appProperties. Only this OAuth client can read the values it wrote. */
@@ -164,6 +164,7 @@ export function metadataWithoutModifiedTime(metadata: Record<string, unknown>): 
   return next
 }
 
-export function tagForFolder(tag: Tag): string {
-  return tag
+/** Drive folder for a photo tag. A legacy Uncategorized tag follows the current default. */
+export function tagForFolder(tag: Tag | string | null | undefined): string {
+  return resolveTag(tag)
 }

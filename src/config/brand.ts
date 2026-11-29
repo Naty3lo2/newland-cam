@@ -12,7 +12,8 @@
  * `iconBackgroundColor`. A blank `appIcon` keeps the gold camera.
  */
 
-export const TAGS = ['Before', 'Progress', 'After', 'Uncategorized'] as const
+/** Folder names for photos. The camera only offers `pickerTags`. `defaultTag` is the untagged folder. */
+export const TAGS = ['Before', 'Progress', 'After', 'Photos'] as const
 export type Tag = (typeof TAGS)[number]
 
 export const PICKER_TAGS = ['Before', 'Progress', 'After'] as const
@@ -64,7 +65,11 @@ export const brand = {
   notesFolderName: 'Jobsite Notes',
   tags: TAGS,
   pickerTags: PICKER_TAGS,
-  defaultTag: 'Uncategorized' as Tag,
+  /**
+   * Folder for a photo with no Before / Progress / After tag.
+   * Newland uses Photos. A company whose default is still Uncategorized does not rename existing folders.
+   */
+  defaultTag: 'Photos' as Tag,
   /** Jobsite pins within this distance are treated as the same project. */
   matchRadiusMeters: 350,
   speechLang: 'en-US',
@@ -102,7 +107,11 @@ export function isTag(value: string): value is Tag {
   return (brand.tags as readonly string[]).includes(value)
 }
 
+/** Older queues stored this name. Match ignores capital letters and surrounding spaces. */
+const LEGACY_UNTAGGED_TAG = 'Uncategorized'
+
 export function resolveTag(selected: string | null | undefined): Tag {
+  if (selected && selected.trim().toLowerCase() === LEGACY_UNTAGGED_TAG.toLowerCase()) return brand.defaultTag
   if (selected && isTag(selected)) return selected
   return brand.defaultTag
 }

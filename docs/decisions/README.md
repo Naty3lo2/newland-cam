@@ -18,3 +18,4 @@ Short notes: what was going on, what we chose, why, and the date. If a fact is n
 - [2026-11-28 Company logo on the Home Screen icon](2026-11-28-company-logo-app-icon.md)
 - [2026-11-29 Archive and hide on the Jobs screen](2026-11-29-archive-hide-on-the-jobs-screen.md)
 - [2026-11-29 Camera tab layout](2026-11-29-camera-tab-layout.md)
+- [2026-11-29 Untagged photos use a Photos folder](2026-11-29-untagged-folder-photos.md)

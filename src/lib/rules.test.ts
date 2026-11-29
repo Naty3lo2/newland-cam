@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { resolveTag } from '../config/brand'
 import { isEmailAllowed, parseAllowlist } from './allowlist'
 import { connectionBanner } from './connection'
-import { photoFolderNames, noteFolderNames, pickRootFolder, driveFileMetadata } from './driveMeta'
+import { photoFolderNames, noteFolderNames, pickRootFolder, driveFileMetadata, tagForFolder } from './driveMeta'
 import { readPhotoClock } from './exif'
 import { buildPhotoFilename, exifLocalToIso, stampFromExifLocal } from './filename'
 import { queueSummary, uploadStatusLabel } from './format'
@@ -270,9 +270,15 @@ describe('filenames, tags, and drive metadata', () => {
     )
   })
 
-  it('defaults a skipped tag to Uncategorized', () => {
-    expect(resolveTag(null)).toBe('Uncategorized')
+  it('defaults a skipped tag and a legacy Uncategorized tag to Photos', () => {
+    expect(resolveTag(null)).toBe('Photos')
+    expect(resolveTag(undefined)).toBe('Photos')
+    expect(resolveTag('Uncategorized')).toBe('Photos')
+    expect(resolveTag(' uncategorized ')).toBe('Photos')
     expect(resolveTag('Before')).toBe('Before')
+    expect(tagForFolder(null)).toBe('Photos')
+    expect(tagForFolder('Uncategorized')).toBe('Photos')
+    expect(tagForFolder('Before')).toBe('Before')
   })
 
   it('does not grant public access and omits modifiedTime without a timezone', () => {

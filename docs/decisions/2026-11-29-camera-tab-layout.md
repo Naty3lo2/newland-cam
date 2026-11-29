@@ -8,7 +8,7 @@ The Camera tab opened with Take Photos and Dump Photos, then the Before / Progre
 
 ## Decision
 
-The Camera tab follows that order. The camera-roll button says Upload Photos. It still opens the same multi-select, and the review sheet is unchanged. The tags stay optional. A photo with no tag still saves to `brand.defaultTag`. For Newland that tag is Uncategorized.
+The Camera tab follows that order. The camera-roll button says Upload Photos. It still opens the same multi-select, and the review sheet is unchanged. The tags stay optional. A photo with no tag still saves to `brand.defaultTag`. For Newland that folder is Photos. See [Untagged photos use a Photos folder](2026-11-29-untagged-folder-photos.md).
 
 Signed in, Camera shows "Connected to Google Drive". Every other connection state still shows the existing warning card, with its title, its explanation, and Connect or Reconnect when that state has a button. On Camera that card sits at the bottom. Jobs and Uploads keep it at the top.
 

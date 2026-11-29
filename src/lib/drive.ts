@@ -9,6 +9,7 @@ import {
   isNewlandCreatedFile,
   metadataWithoutModifiedTime,
   pickRootFolder,
+  tagForFolder,
 } from './driveMeta'
 import {
   JOB_ID_KEY,
@@ -25,7 +26,15 @@ import {
   type UploadMarker,
 } from './jobFolderMeta'
 import { DriveAuthError, DriveRequestError, NetworkError } from './queuePolicy'
-import { chooseExistingFolder, cleanFolderName, driveNameSearchToken, escapeDriveQuery, normalizeName } from './normalize'
+import {
+  chooseExistingFolder,
+  cleanFolderName,
+  defaultTagReplacesUncategorized,
+  driveNameSearchToken,
+  escapeDriveQuery,
+  normalizeName,
+  planUntaggedFolderRename,
+} from './normalize'
 import type { UploadMeta } from '../types'
 
 const FOLDER_MIME = DRIVE_FOLDER_MIME
@@ -54,6 +63,12 @@ export type DriveListedFile = {
   /** False for company files and for legacy uploads we could not re-stamp. */
   createdByApp: boolean
 }
+
+/** Result of looking for a direct Uncategorized child. Never merges or trashes. */
+export type LegacyUntaggedMigration =
+  | { status: 'skipped' | 'unchanged' }
+  | { status: 'renamed'; folderId: string; name: string }
+  | { status: 'kept-legacy'; folderId: string }
 
 type DriveFile = DriveFolder & { parents?: string[]; appProperties?: Record<string, string> }
 
@@ -387,24 +402,64 @@ export class DriveClient {
     return { folders: await this.listChildFolders(jobs.id), warning: picked.warning, info: null }
   }
 
+  /**
+   * Rename a direct child folder named Uncategorized to `brand.defaultTag`
+   * when that default is a different name and the new folder is not already there.
+   * Does not merge, move, or trash. A failed rename leaves the old folder in
+   * place. Callers must keep writing there and must not create the new folder.
+   * Folders nested inside another tag folder are not considered.
+   */
+  async migrateLegacyUntaggedFolder(
+    parentId: string,
+    knownChildren?: readonly { id: string; name: string; mimeType?: string }[],
+  ): Promise<LegacyUntaggedMigration> {
+    if (!defaultTagReplacesUncategorized(brand.defaultTag)) return { status: 'skipped' }
+    const folders = knownChildren
+      ? knownChildren.filter((child) => child.mimeType === FOLDER_MIME)
+      : await this.listChildFolders(parentId)
+    const plan = planUntaggedFolderRename(folders, brand.defaultTag)
+    if (plan.action !== 'rename') return { status: 'unchanged' }
+    const current = folders.find((folder) => folder.id === plan.folderId)
+    try {
+      const name = await this.renameFolder(plan.folderId, brand.defaultTag)
+      if (normalizeName(name) !== normalizeName(brand.defaultTag)) {
+        return { status: 'kept-legacy', folderId: plan.folderId }
+      }
+      const remember = (folderName: string) => {
+        const cleaned = cleanFolderName(folderName)
+        if (!cleaned) return
+        this.folderCache.set(`${parentId}::${normalizeName(cleaned)}`, plan.folderId)
+      }
+      if (current) remember(current.name)
+      remember(name)
+      return { status: 'renamed', folderId: plan.folderId, name }
+    } catch (error) {
+      if (error instanceof DriveAuthError) throw error
+      return { status: 'kept-legacy', folderId: plan.folderId }
+    }
+  }
+
   /** Files sitting in a job folder and one level of subfolders (tags, Jobsite Notes). */
   async listJobFiles(jobsiteFolderId: string): Promise<DriveListedFile[]> {
     const children = await this.listFiles(
       ['trashed=false', `'${escapeDriveQuery(jobsiteFolderId)}' in parents`].join(' and '),
     )
+    const migration = await this.migrateLegacyUntaggedFolder(jobsiteFolderId, children)
     const listed: DriveListedFile[] = []
     for (const child of children) {
       if (child.mimeType === FOLDER_MIME) {
         const nested = await this.listFiles(
           ['trashed=false', `'${escapeDriveQuery(child.id)}' in parents`].join(' and '),
         )
+        const folderName =
+          migration.status === 'renamed' && child.id === migration.folderId ? migration.name : child.name
         for (const file of nested) {
           if (file.mimeType === FOLDER_MIME) continue
           listed.push({
             id: file.id,
             name: file.name,
             mimeType: file.mimeType || 'application/octet-stream',
-            folderName: child.name,
+            folderName,
             createdByApp: await this.ownFile(file),
           })
         }
@@ -644,6 +699,12 @@ export async function destinationFolder(
   item: UploadMeta,
   jobsiteFolderId: string,
 ): Promise<string> {
+  const migration = await drive.migrateLegacyUntaggedFolder(jobsiteFolderId)
   if (item.kind === 'note') return drive.ensureChild(jobsiteFolderId, brand.notesFolderName)
-  return drive.ensureChild(jobsiteFolderId, item.tag)
+  const folderName = tagForFolder(item.tag)
+  const writingToDefault = normalizeName(folderName) === normalizeName(brand.defaultTag)
+  if (writingToDefault && (migration.status === 'renamed' || migration.status === 'kept-legacy')) {
+    return migration.folderId
+  }
+  return drive.ensureChild(jobsiteFolderId, folderName)
 }
