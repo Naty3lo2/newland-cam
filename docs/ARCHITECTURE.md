@@ -77,6 +77,8 @@ The upload marker is set before a file is sent and cleared when that send finish
 
 Archive and Hide are on Edit jobsite. Archive sets `status` to `archived`. Hide sets it to `hidden`. Restore and Unhide set it back to `active`. The only Drive change is that status value. The folder stays where it is. Files are not moved, renamed, or trashed. There is no "copy photos to Ready for Social Media" step.
 
+While that save is in progress, only the tapped button shows it is working: “Archiving…”, “Hiding…”, “Restoring…”, or “Unhiding…”. The other button ignores taps and keeps its normal look. Each button is its own tap target. Offline, a busy upload, and a missing Drive connection still stop the change and show the same messages.
+
 The Jobs screen lists active jobs. Archived jobs and hidden jobs are separate sections, closed until someone opens them. The job picker, the nearby pin, and photo matching use the active list, so a hidden or archived job is not offered for new photos.
 
 The phone also stores the last status it confirmed, on the jobsite saved on the phone. Sync reads each folder's status and copies it:
