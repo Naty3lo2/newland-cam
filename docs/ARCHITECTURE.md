@@ -24,6 +24,7 @@ The live site is GitHub Pages, under `/newland-cam/`. Local development stays at
 - `src/state/` — the shared app state.
 - `src/lib/` — sign-in, Drive, the queue, photos, notes, and job names.
 - `src/lib/drive.ts` — Drive calls, including the delete safeguard.
+- `src/lib/jobFolderMeta.ts` — the shared job id, archive/hide status, and the uploading marker. Writes stay off while `features.archiveHide` is false.
 - `public/` — icons and `robots.txt`.
 - `scripts/generate-assets.py` — rebuilds the Home Screen icons from the colors in `brand.ts`.
 - `.github/workflows/deploy.yml` — tests, builds, and publishes when `main` changes.
@@ -54,6 +55,22 @@ Company folder
 ```
 
 The app matches folders that already exist. Differences in capital letters or dashes do not create a second folder. The same photo bytes are not uploaded twice to the same job.
+
+## Job folder metadata
+
+A job folder can carry private Drive `appProperties`. Only this OAuth client can read the values it wrote. The keys are:
+
+- `jobId` — one id for the job, shared by every phone. The phone that creates the folder writes it. A phone that syncs a folder which does not have one yet writes it too. The call is `files.update`.
+- `status` — `active`, `archived`, or `hidden`. A missing status means active. Archived and hidden are different. Neither one moves or renames the folder.
+- `uploadingAt` and `uploadingDevice` — a timestamp and this phone's device id while an upload is in progress. The queue stays on the phone. Another phone treats a marker newer than 15 minutes as a busy upload. The phone clears the marker when it finishes, and only if the device id is still its own.
+
+Two phones can write a job id at the same moment. Each phone reads the folder again after its write and keeps the id that is stored. It keeps that stored id when it differs from the one it just proposed. The next sync reads the folder again, so both phones end on the id the folder holds.
+
+`features.archiveHide` in `src/config/brand.ts` is false. While it is false, the app does not write these keys. Merge still prefers a `jobId` when a folder already has one.
+
+These keys are separate from the `createdBy` stamp on uploaded files. `trashFile` still refuses every folder. See the delete safeguard below.
+
+The upload marker is set and cleared around the send in `src/lib/sendToDrive.ts` when the switch is on. A marker failure does not fail the upload. The helpers are in `src/lib/jobFolderMeta.ts` and `src/lib/drive.ts`. Nothing on screen reads them yet.
 
 ## Sign-in
 
@@ -95,7 +112,7 @@ Do not skip the fresh read, do not trash folders, and do not trash from a filena
 
 ## White-label point
 
-`src/config/brand.ts` is how a company is customized. It holds the company name, app name, colors, Drive folder names, photo tags, speech language, how far a GPS pin can sit from a jobsite, and the Google scopes.
+`src/config/brand.ts` is how a company is customized. It holds the company name, app name, colors, Drive folder names, photo tags, speech language, how far a GPS pin can sit from a jobsite, the Google scopes, and per-company switches such as `features.archiveHide`.
 
 It does not hold email addresses. Those are the `VITE_ALLOWED_EMAILS` variable. See [GOOGLE_CLOUD.md](GOOGLE_CLOUD.md).
 

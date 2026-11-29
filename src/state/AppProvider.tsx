@@ -12,12 +12,14 @@ import {
   putJobsite,
   putUpload,
   rememberSavedNote,
+  retargetJobsiteId,
 } from '../lib/db'
 import { DriveClient, type DriveListedFile } from '../lib/drive'
 import { nearestJobsite } from '../lib/geo'
 import { buildNoteAudioUpload, buildNoteUpload, buildPhotoUpload } from '../lib/ingest'
 import { buildNoteAudioFilename, formatLocalStamp } from '../lib/filename'
-import { mergeDriveJobsites } from '../lib/mergeJobsites'
+import { stampMissingJobIds } from '../lib/jobFolderMeta'
+import { mergeDriveJobsites, remapJobsiteId, stableIdChanges } from '../lib/mergeJobsites'
 import { jobNamePool, findSimilarJob } from '../lib/jobName'
 import { cleanFolderName, normalizeName } from '../lib/normalize'
 import { classifyUploadError, DriveAuthError } from '../lib/queuePolicy'
@@ -173,12 +175,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const drive = new DriveClient(access)
       const inspected = await drive.inspectJobs()
-      const merged = mergeDriveJobsites(
-        stateRef.current.jobsites,
-        inspected.folders,
-        Date.now(),
-        () => crypto.randomUUID(),
-      )
+      let folders = inspected.folders
+      if (brand.features.archiveHide) {
+        folders = await stampMissingJobIds(drive, stateRef.current.jobsites, folders, () => crypto.randomUUID())
+      }
+      const merged = mergeDriveJobsites(stateRef.current.jobsites, folders, Date.now(), () => crypto.randomUUID())
+      const changes = stableIdChanges(stateRef.current.jobsites, merged)
+      let uploads = stateRef.current.uploads
+      let savedNotes = stateRef.current.savedNotes
+      let activeJobsiteId = stateRef.current.activeJobsiteId
+      let editJobsiteId = stateRef.current.editJobsiteId
+      let jobFolderId = stateRef.current.jobFolderId
+      for (const change of changes) {
+        await retargetJobsiteId(change.from, change.to)
+        if (localStorage.getItem(LAST_KEY) === change.from) localStorage.setItem(LAST_KEY, change.to)
+      }
+      if (changes.length > 0) {
+        uploads = uploads.map((item) => ({ ...item, jobsiteId: remapJobsiteId(item.jobsiteId, changes) }))
+        savedNotes = savedNotes.map((note) => ({ ...note, jobsiteId: remapJobsiteId(note.jobsiteId, changes) }))
+        activeJobsiteId = remapJobsiteId(activeJobsiteId, changes)
+        editJobsiteId = remapJobsiteId(editJobsiteId, changes)
+        jobFolderId = remapJobsiteId(jobFolderId, changes)
+      }
       await Promise.all(merged.map((jobsite) => putJobsite(jobsite)))
       const added = merged.length - stateRef.current.jobsites.length
       dispatch({
@@ -186,6 +204,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         syncing: false,
         driveWarning: inspected.warning,
         driveInfo: inspected.info,
+        ...(changes.length > 0 ? { uploads, savedNotes, activeJobsiteId, editJobsiteId, jobFolderId } : {}),
         toast:
           inspected.folders.length > 0
             ? `Synced ${inspected.folders.length} jobsite folder${inspected.folders.length === 1 ? '' : 's'} from Drive.`

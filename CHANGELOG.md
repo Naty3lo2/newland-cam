@@ -4,6 +4,7 @@ The version in `package.json` is `1.0.0`. The build id the app can show is the s
 
 ## Unreleased
 
+- Archive & Hide data foundation, behind `features.archiveHide` (off). A job folder can store a shared job id, a status (`active`, `archived`, or `hidden`), and an uploading marker in private Drive appProperties. Nothing on screen changes while the switch is off. The delete safeguard is unchanged.
 - The sign-in allowlist is no longer stored in the repository. The deploy build reads `VITE_ALLOWED_EMAILS` from a GitHub Actions repository variable, and it refuses to publish when that variable is empty. Commits `54f2b86` and `02d18dc`.
 - Added the project knowledge base under `docs/`, plus `AGENTS.md`, issue templates, and a pull request template.
 

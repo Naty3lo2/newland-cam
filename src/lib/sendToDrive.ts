@@ -1,8 +1,32 @@
 import { brand } from '../config/brand'
 import type { Jobsite, UploadMeta } from '../types'
-import { getSetting, knownHash, rememberHash, setSetting } from './db'
+import { getOrCreateDeviceId, getSetting, knownHash, rememberHash, setSetting } from './db'
 import { DriveClient, destinationFolder } from './drive'
 import { cleanFolderName } from './normalize'
+
+/**
+ * The marker is optional. A failure here must not change whether the file uploads.
+ * While `features.archiveHide` is off, this returns immediately.
+ */
+async function beginUploadMarker(drive: DriveClient, folderId: string): Promise<string | null> {
+  if (!brand.features.archiveHide) return null
+  try {
+    const deviceId = await getOrCreateDeviceId()
+    await drive.setUploadingMarker(folderId, deviceId)
+    return deviceId
+  } catch {
+    return null
+  }
+}
+
+async function finishUploadMarker(drive: DriveClient, folderId: string, deviceId: string | null): Promise<void> {
+  if (!deviceId) return
+  try {
+    await drive.clearUploadingMarker(folderId, deviceId)
+  } catch {
+    // The upload result stands. The marker expires on its own.
+  }
+}
 
 export type UploadResult = { driveFileId: string; duplicate: boolean }
 
@@ -26,8 +50,15 @@ export async function sendToDrive(
     if (!existing || existing.trashed) jobsiteFolderId = null
   }
   if (!jobsiteFolderId) {
-    jobsiteFolderId = await drive.ensureChild(jobsId, folderName)
+    if (brand.features.archiveHide) {
+      const ensured = await drive.ensureJobFolder(jobsId, folderName, jobsite.id)
+      jobsiteFolderId = ensured.folderId
+    } else {
+      jobsiteFolderId = await drive.ensureChild(jobsId, folderName)
+    }
     await onJobsiteFolder(jobsiteFolderId, folderName)
+  } else if (brand.features.archiveHide) {
+    await drive.stampJobFolderId(jobsiteFolderId, jobsite.id)
   }
   if (item.kind === 'photo') {
     const local = await knownHash(item.jobsiteId, item.contentHash)
@@ -39,7 +70,12 @@ export async function sendToDrive(
     }
   }
   const parentId = await destinationFolder(drive, item, jobsiteFolderId)
-  const driveFileId = await drive.upload(item, blob, parentId, jobsiteFolderId, onProgress)
-  if (item.kind === 'photo') await rememberHash(item.jobsiteId, item.contentHash, driveFileId)
-  return { driveFileId, duplicate: false }
+  const deviceId = await beginUploadMarker(drive, jobsiteFolderId)
+  try {
+    const driveFileId = await drive.upload(item, blob, parentId, jobsiteFolderId, onProgress)
+    if (item.kind === 'photo') await rememberHash(item.jobsiteId, item.contentHash, driveFileId)
+    return { driveFileId, duplicate: false }
+  } finally {
+    await finishUploadMarker(drive, jobsiteFolderId, deviceId)
+  }
 }

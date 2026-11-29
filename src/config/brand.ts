@@ -17,6 +17,15 @@ export type Tag = (typeof TAGS)[number]
 export const PICKER_TAGS = ['Before', 'Progress', 'After'] as const
 export type PickerTag = (typeof PICKER_TAGS)[number]
 
+/**
+ * Per-company switches. Archive & Hide stays off until a later change turns
+ * it on here. While it is off, the app does not write job-folder metadata
+ * and the screens stay as they are. Do not fork the repo to turn it on.
+ */
+export const features: { archiveHide: boolean } = {
+  archiveHide: false,
+}
+
 export const brand = {
   companyName: 'Newland General Construction',
   appName: 'Newland Cam',
@@ -59,6 +68,7 @@ export const brand = {
     'https://www.googleapis.com/auth/drive',
     'https://www.googleapis.com/auth/userinfo.email',
   ] as const,
+  features,
 } as const
 
 export type Brand = typeof brand
