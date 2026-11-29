@@ -4,6 +4,10 @@ The version in `package.json` is `1.0.0`. The build id the app can show is the s
 
 ## Unreleased
 
+### Added
+
+- A company header on Camera, Jobs, and Uploads. The photo, logo, name, and colors come from `src/config/brand.ts`. Newland uses the framing photo and the n mark. A company with no photo gets a plain bar. A company with no logo gets the name only. Screen titles stay under the header. Photos, Drive, and jobsite actions are unchanged.
+
 ### Fixed
 
 - On Edit jobsite, tapping Archive or Hide no longer fades both buttons. Only the tapped button changes, to “Archiving…” or “Hiding…”. The other button keeps its normal look and ignores taps until that save finishes. Restore and Unhide say “Restoring…” and “Unhiding…”.

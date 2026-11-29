@@ -1,8 +1,9 @@
 /**
  * White-label config for one CUB³D contractor deployment.
  *
- * Change this file to rebrand a new client: names, colors, Drive folder
- * names, speech language, and how far a GPS ping can sit from a jobsite pin.
+ * Change this file to rebrand a new client: names, colors, the header
+ * photo and logo, Drive folder names, speech language, and how far a GPS
+ * ping can sit from a jobsite pin.
  * Authorized Google accounts are NOT stored here. Set VITE_ALLOWED_EMAILS
  * at deploy time so addresses never have to be committed.
  *
@@ -31,6 +32,22 @@ export const brand = {
   appName: 'Newland Cam',
   appNameShort: 'NEWLAND CAM',
   subtitle: 'GENERAL CONSTRUCTION',
+  /**
+   * Header mark with a transparent background. A blank value shows the name only.
+   * Path is inside `public/`. The header adds the site base (`/` locally, `/newland-cam/` on Pages).
+   */
+  logo: 'brand/newland/logo.png',
+  /** Background photo for the header. Wide, not a logo. Blank value is a plain plate. */
+  headerImage: 'brand/newland/header.webp',
+  headerImageFallback: 'brand/newland/header.jpg',
+  /** Plate behind the photo. The fade over the photo uses `--nc-bg` from `colors.background`. */
+  backgroundColor: '#0c1014',
+  accentPrimary: '#f3f0e8',
+  accentSecondary: '#c8d0d6',
+  /** 0 leaves more of the photo. 1 fades it toward the app background. Sets `--nc-header-gradient`. */
+  headerGradientStrength: 0.9,
+  /** Height of the header below the notch, in pixels. The notch is added on top. */
+  headerHeight: 104,
   description:
     'Private jobsite camera for Newland General Construction. Photos upload into the company Google Drive.',
   storageKey: 'newland-cam',

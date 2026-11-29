@@ -87,3 +87,112 @@ button {
     transition: none;
   }
 }
+
+/* Company header. The photo is covered, never stretched, and anchored to the right.
+   The scrim sits on the photo only. The words sit in front at full opacity. */
+.brand-header {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--nc-header-bg, var(--nc-bg));
+  min-height: calc(var(--nc-header-height, 104px) + env(safe-area-inset-top, 0px));
+}
+
+.brand-header__media {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.brand-header__photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: right center;
+  display: block;
+}
+
+.brand-header__scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to top, var(--nc-bg) 0%, transparent 38%),
+    linear-gradient(
+      to top,
+      color-mix(in srgb, var(--nc-bg) var(--nc-header-gradient, 85%), transparent) 0%,
+      transparent 72%
+    ),
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--nc-bg) var(--nc-header-gradient, 85%), transparent) 0%,
+      color-mix(in srgb, var(--nc-bg) calc(var(--nc-header-gradient, 85%) * 0.35), transparent) 22%,
+      transparent 58%
+    );
+  pointer-events: none;
+}
+
+.brand-header__fg {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-height: calc(var(--nc-header-height, 104px) + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 18px 0;
+  opacity: 1;
+  filter: none;
+}
+
+.brand-header__logo {
+  height: 42px;
+  width: auto;
+  flex: none;
+  display: block;
+  opacity: 1;
+  filter: none;
+}
+
+.brand-header__words {
+  min-width: 0;
+}
+
+.brand-header__name {
+  margin: 0;
+  color: var(--nc-header-accent, var(--nc-text));
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.05;
+  text-transform: lowercase;
+  opacity: 1;
+  filter: none;
+}
+
+.brand-header__subtitle {
+  margin: 3px 0 0;
+  color: var(--nc-header-accent-2, var(--nc-muted));
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  white-space: nowrap;
+  opacity: 1;
+  filter: none;
+}
+
+@media (max-width: 340px) {
+  .brand-header__logo {
+    height: 36px;
+  }
+
+  .brand-header__name {
+    font-size: 18px;
+  }
+
+  .brand-header__subtitle {
+    font-size: 9px;
+    letter-spacing: 0.14em;
+  }
+}

@@ -43,14 +43,8 @@ export function CameraHome() {
       : 'Tap to add or select'
 
   return (
-    <div className="flex flex-col pb-5">
-      <header className="pt-7 text-center">
-        <Camera className="mx-auto text-[var(--nc-gold)]" size={34} strokeWidth={1.6} aria-hidden />
-        <h1 className="mt-2.5 text-[22px] leading-none font-bold tracking-[0.16em]">{brand.appNameShort}</h1>
-        <p className="mt-2 text-[11px] font-medium tracking-[0.26em] text-[var(--nc-muted)]">{brand.subtitle}</p>
-      </header>
-
-      <div className="mt-6 flex flex-col gap-3">
+    <div className="flex flex-col pt-4 pb-5">
+      <div className="flex flex-col gap-3">
         <section
           className="rounded-[22px] border border-[color:color-mix(in_srgb,var(--nc-sage)_32%,var(--nc-line))] bg-[var(--nc-card)] px-4 py-3.5"
           data-testid="jobsite-card"

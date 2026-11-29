@@ -1,14 +1,11 @@
 import { Component, useEffect, useRef, type ReactNode } from 'react'
-import { Banner } from './components/Banner'
-import { CameraHome } from './components/CameraHome'
 import { CaptureSession } from './components/CaptureSession'
 import { DumpReview } from './components/DumpReview'
-import { JobsScreen } from './components/JobsScreen'
 import { JobFolderSheet } from './components/JobFolderSheet'
 import { JobsiteForm } from './components/JobsiteForm'
 import { JobsiteSheet } from './components/JobsiteSheet'
+import { MainStage } from './components/MainStage'
 import { TabBar } from './components/TabBar'
-import { UploadsScreen } from './components/UploadsScreen'
 import { VoiceSheet } from './components/VoiceSheet'
 import { AppProvider } from './state/AppProvider'
 import { registerPickers } from './state/pickers'
@@ -42,12 +39,7 @@ function Shell() {
         className="relative mx-auto flex h-dvh w-full max-w-[480px] flex-col overflow-hidden bg-[var(--nc-bg)]"
         data-testid="app-frame"
       >
-        <div className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-[18px] pt-[env(safe-area-inset-top)]">
-          {api.connection && <Banner banner={api.connection} />}
-          {api.tab === 'camera' && <CameraHome />}
-          {api.tab === 'jobs' && <JobsScreen />}
-          {api.tab === 'uploads' && <UploadsScreen />}
-        </div>
+        <MainStage />
         <TabBar />
         {api.reading && (
           <div className="absolute inset-0 z-40 grid place-items-center bg-[var(--nc-bg)] px-8 text-center">

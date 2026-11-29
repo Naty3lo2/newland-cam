@@ -27,6 +27,10 @@ npm run dev
 
 Open [http://127.0.0.1:4731](http://127.0.0.1:4731). Until `VITE_GOOGLE_CLIENT_ID` is set, the app stays in preview mode: photos can be captured and queued on the phone, and the screen says Google Drive is not connected. Nothing is marked as uploaded. You do not need real email addresses for this.
 
+## Branding a new company
+
+Names, colors, the header photo, and the logo live in `src/config/brand.ts`. The field list is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#branding-a-new-company). Another company is a change to that file, not a new copy of the repo.
+
 ## Checks
 
 ```bash
