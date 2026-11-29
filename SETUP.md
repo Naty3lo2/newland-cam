@@ -186,6 +186,8 @@ Do this in **Safari**, not Chrome, and do it on Ryan’s phone and on yours.
 5. Tap Add.
 6. Open the icon. It should be full screen, dark, with the camera, the gold **Take Photos** button, and **Dump Photos**.
 
+The icon picture is the company logo on a charcoal square. iPhone remembers the old picture. After the icon changes, delete Newland Cam from the Home Screen (touch and hold the icon, then remove it). Then add the site again from Safari. Deleting that icon does not delete photos in Drive. Opening the old icon does not refresh the picture.
+
 Sign in from that Home Screen icon, not only from the Safari tab. iOS keeps the Home Screen app’s storage separate from Safari, and the sign-in popup is blocked there, so the app redirects to Google and comes back. The redirect URI must match the live site exactly.
 
 ## 10. A real photo test with Ryan
@@ -216,13 +218,15 @@ Sign in from that Home Screen icon, not only from the Safari tab. iOS keeps the 
 
 ## Rebrand for another CUB³D client
 
-Edit `src/config/brand.ts` only for the name, colors, Drive root folder, tag names, and GPS match distance. Put that company’s allowed accounts in the `VITE_ALLOWED_EMAILS` repository variable for their deploy. Do not commit their addresses.
+Edit `src/config/brand.ts` for the name, colors, header, Home Screen icon, Drive root folder, tag names, and GPS match distance. Put that company’s allowed accounts in the `VITE_ALLOWED_EMAILS` repository variable for their deploy. Do not commit their addresses.
 
-Regenerate the home-screen icons after a color change:
+The Home Screen icon is `appIcon` (a transparent logo) and `iconBackgroundColor` (the solid square behind it). Leave `appIcon` blank to keep the gold camera. Put the logo file in `public/brand/`, then rebuild the icons:
 
 ```bash
-python3 scripts/generate-assets.py
+npm run icons
 ```
+
+`python3 scripts/generate-assets.py` only rebuilds the photo fixtures used by tests. It does not draw the Home Screen icon.
 
 Nataly keeps the one Google Cloud project, the one OAuth client, and the hosting. A new company does not get its own Google Cloud project or its own copy of this repository. People at that company sign in with their own Google accounts, and their photos stay in their own Drive. You keep the code.
 

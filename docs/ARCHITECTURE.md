@@ -28,8 +28,9 @@ The live site is GitHub Pages, under `/newland-cam/`. Local development stays at
 - `src/lib/drive.ts` — Drive calls, including the delete safeguard.
 - `src/lib/jobFolderMeta.ts` — the shared job id, archive/hide status, and the uploading marker. Writes stay off while `features.archiveHide` is false.
 - `src/lib/jobVisibility.ts` — which jobs are active, archived, or hidden, and the rules for changing that status.
-- `public/` — icons and `robots.txt`.
-- `scripts/generate-assets.py` — rebuilds the Home Screen icons from the colors in `brand.ts`.
+- `public/` — icons, the company logo, and `robots.txt`.
+- `scripts/make-icons.mjs` — rebuilds the Home Screen icons from `appIcon` in `brand.ts`.
+- `scripts/generate-assets.py` — rebuilds the tiny photo fixtures used by tests.
 - `.github/workflows/deploy.yml` — tests, builds, and publishes when `main` changes.
 
 ## From the phone to Drive
@@ -135,13 +136,13 @@ Do not skip the fresh read, do not trash folders, and do not trash from a filena
 
 ## White-label point
 
-`src/config/brand.ts` is how a company is customized. It holds the company name, app name, colors, the header photo and logo, Drive folder names, photo tags, speech language, how far a GPS pin can sit from a jobsite, the Google scopes, and per-company switches such as `features.archiveHide`. Newland's Archive & Hide switch is on. Another company turns it on or off in that same file.
+`src/config/brand.ts` is how a company is customized. It holds the company name, app name, colors, the header photo and logo, the Home Screen icon, Drive folder names, photo tags, speech language, how far a GPS pin can sit from a jobsite, the Google scopes, and per-company switches such as `features.archiveHide`. Newland's Archive & Hide switch is on. Another company turns it on or off in that same file.
 
 It does not hold email addresses. Those are the `VITE_ALLOWED_EMAILS` variable. See [GOOGLE_CLOUD.md](GOOGLE_CLOUD.md).
 
 ## Branding a new company
 
-Change `src/config/brand.ts`. Put that company's files in `public/brand/`, the way Newland's files live in `public/brand/newland/`. Do not fork the repo. Home Screen icons are still drawn from the colors by `scripts/generate-assets.py`.
+Change `src/config/brand.ts`. Put that company's files in `public/brand/`, the way Newland's files live in `public/brand/newland/`. Do not fork the repo. Home Screen icons are rebuilt with `npm run icons`.
 
 The header is the bar at the top of Camera, Jobs, and Uploads. The photo is the back layer. The logo and the words are the front layer, at full opacity. The fade over the photo uses the app background, `--nc-bg`, which `src/main.tsx` sets from `colors.background`. `headerGradientStrength` sets the CSS variable `--nc-header-gradient` (0 to 1 becomes 0% to 100%).
 
@@ -161,6 +162,15 @@ The header is the bar at the top of Camera, Jobs, and Uploads. The photo is the 
 Keep `backgroundColor` the same hex as `colors.background`. The fade reads `--nc-bg`, not a second guessed color. A blank `logo` or `headerImage` is the same as leaving it out.
 
 The photo is anchored to the right and cropped with `object-fit: cover`. It is not stretched. Screen titles such as Jobs and Uploads stay under the header.
+
+The Home Screen icon is separate from the header. `npm run icons` rebuilds it from `appIcon`. The square is flat. Newland uses `#11161c`, with the logo centered at about 55% of the width (560px on the 1024 icon). Corners are not drawn into the file. The phone rounds them. A blank `appIcon` keeps the gold camera, using `colors.background` and `colors.gold`.
+
+| Field | What it is | If you leave it blank |
+| --- | --- | --- |
+| `appIcon` | Transparent logo for the icon. A path from the repo root, or from `public/` when the file lives there. | Gold camera icon |
+| `iconBackgroundColor` | Solid color behind that logo. | `#11161c` |
+
+iPhones cache the Home Screen icon. After the picture changes, delete the app from the Home Screen and add it again from Safari. Updating the site does not change an icon that is already on the phone.
 
 Still fixed outside `brand.ts`, and still planned as per-client settings:
 

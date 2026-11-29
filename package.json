@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 4731 --strictPort",
     "build": "tsc -b && vite build",
+    "icons": "node --experimental-strip-types scripts/make-icons.mjs",
     "typecheck": "tsc -b",
     "lint": "oxlint",
     "test": "vitest run",
@@ -26,6 +27,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "happy-dom": "^21.0.4",
     "oxlint": "^1.94.0",
+    "sharp": "^0.35.6",
     "tailwindcss": "^4.3.5",
     "typescript": "~7.0.2",
     "vite": "^8.4.0",
