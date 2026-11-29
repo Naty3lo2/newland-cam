@@ -6,6 +6,8 @@ The version in `package.json` is `1.0.0`. The build id the app can show is the s
 
 ### Changed
 
+- The Camera tab follows the approved screen. The order is the jobsite, the photo category, Take Photos, Upload Photos, the voice note, then Drive status. The camera-roll button says Upload Photos and still opens the same review. Signed in, Camera shows “Connected to Google Drive”. A connection problem still shows the full warning card. Jobs and Uploads keep that warning at the top. Photos, the queue, voice, and Drive are unchanged.
+
 - The Home Screen icon and the favicon use the company logo on a solid charcoal square. Set `appIcon` and `iconBackgroundColor` in `src/config/brand.ts`. Newland uses the transparent n mark. A company with no logo keeps the gold camera icon. Rebuild with `npm run icons`. iPhones cache the Home Screen icon: delete the app from the Home Screen and add it again from Safari.
 
 ### Added
