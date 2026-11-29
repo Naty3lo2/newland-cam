@@ -30,9 +30,19 @@ jobs:
       - name: Test
         run: npm test
       - name: Build
-        run: npm run build
+        shell: bash
         env:
           VITE_APP_BUILD: ${{ github.sha }}
+          # Repository variable: Settings → Secrets and variables → Actions → Variables.
+          # Vite copies this into the browser bundle. It is not a secret.
+          VITE_ALLOWED_EMAILS: ${{ vars.VITE_ALLOWED_EMAILS }}
+        run: |
+          trimmed="${VITE_ALLOWED_EMAILS//[[:space:]]/}"
+          if [ -z "$trimmed" ] || [[ "$VITE_ALLOWED_EMAILS" != *@* ]]; then
+            echo "::error title=Missing sign-in allowlist::VITE_ALLOWED_EMAILS is empty. Add a repository variable named VITE_ALLOWED_EMAILS under Settings → Secrets and variables → Actions → Variables. The value is a comma-separated list of Google accounts, for example person@example.com. This build was stopped so an empty allowlist cannot lock everyone out."
+            exit 1
+          fi
+          npm run build
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact

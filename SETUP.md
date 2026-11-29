@@ -96,7 +96,11 @@ VITE_GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 VITE_ALLOWED_EMAILS=ryan@example.com,nataly@example.com
 ```
 
-Use the real addresses. Separate them with commas. The check is case-insensitive.
+Use the real addresses in `.env.local` only. Separate them with commas. Spaces around the commas are fine. The check ignores capitalization. A semicolon or a new line also separates addresses. Anything without an `@` is ignored.
+
+`.env.local` stays on your computer. It is listed in `.gitignore`, so those addresses are not committed. `npm run dev` does not read `.env.production`, and it runs fine when no emails are set: the app stays in preview mode and keeps photos on the phone.
+
+The live website does not read `.env.local`. Its allowlist is the GitHub Actions repository variable `VITE_ALLOWED_EMAILS`, described in the deploy section. The committed `.env.production` holds only the public client ID.
 
 `VITE_DRIVE_ROOT_NAME` is optional. Leave it blank to use **Newland General Construction** from `src/config/brand.ts`.
 
@@ -141,7 +145,21 @@ Dumping the same photo again to the same jobsite should land as **Already in thi
 
 The live site is GitHub Pages: https://naty3lo2.github.io/newland-cam/
 
-`npm run build` reads the committed `.env.production` (public client ID and allowlist) and writes `dist/` with every asset under `/newland-cam/`. Pushing `main` runs `.github/workflows/deploy.yml`, which publishes that folder. In the GitHub repo, set **Settings → Pages → Source** to **GitHub Actions**.
+`npm run build` reads the public client ID from the committed `.env.production` and writes `dist/` with every asset under `/newland-cam/`. It does not read an allowlist from that file.
+
+The live allowlist is a GitHub Actions **repository variable** named `VITE_ALLOWED_EMAILS`. The deploy workflow passes that variable into the build. If the variable is missing, blank, or has no `@` in it, the build stops and the site is not published. That is on purpose: an empty list would lock everyone out.
+
+Add the variable before the next deploy:
+
+1. Open this repository on GitHub.
+2. Click **Settings**.
+3. In the left sidebar, click **Secrets and variables**, then **Actions**.
+4. Open the **Variables** tab. Do not put this on the Secrets tab. The build reads it by name, and it is not a password.
+5. Click **New repository variable**.
+6. Name: `VITE_ALLOWED_EMAILS`
+7. Value: the Google accounts that may use the app, on one line, separated by commas. Example: `ryan@example.com,nataly@example.com`. Spaces around the commas are fine. Capital letters are treated the same as lowercase.
+
+Pushing `main` runs `.github/workflows/deploy.yml`, which publishes the built folder. In the GitHub repo, set **Settings → Pages → Source** to **GitHub Actions**.
 
 On the OAuth client, add these two values and no others for the live site:
 
@@ -150,7 +168,7 @@ On the OAuth client, add these two values and no others for the live site:
 
 The iPhone redirect flow sends that redirect URI exactly. The desktop popup is checked against the JavaScript origin, which has no path.
 
-`npm run dev` still serves http://localhost:4731/ at the site root and does not load `.env.production`. Copy the same public values into `.env.local` when you want to sign in on your computer. Opening 127.0.0.1 still sends Google back to `http://localhost:4731/`.
+`npm run dev` still serves http://localhost:4731/ at the site root and does not load `.env.production`. Copy the public client ID into `.env.local`, and put `VITE_ALLOWED_EMAILS` there too, when you want to sign in on your computer. Opening 127.0.0.1 still sends Google back to `http://localhost:4731/`.
 
 Serve the site over HTTPS. The phone will not offer install, camera, or location on a plain `http://` address other than localhost.
 
@@ -195,7 +213,7 @@ Sign in from that Home Screen icon, not only from the Safari tab. iOS keeps the 
 
 ## Rebrand for another CUB³D client
 
-Edit `src/config/brand.ts` only for the name, colors, Drive root folder, tag names, and GPS match distance. Put that client’s emails in `VITE_ALLOWED_EMAILS` for their deploy. Do not commit their addresses.
+Edit `src/config/brand.ts` only for the name, colors, Drive root folder, tag names, and GPS match distance. Put that client’s emails in the `VITE_ALLOWED_EMAILS` repository variable for their deploy. Do not commit their addresses.
 
 Regenerate the home-screen icons after a color change:
 
@@ -210,7 +228,7 @@ Give that client their own Google Cloud project, their own client ID, and their 
 | What you see | What to do |
 | --- | --- |
 | Google Drive is not connected yet | The build has no `VITE_GOOGLE_CLIENT_ID`. Set it and build again. |
-| No Google accounts are allowed yet | `VITE_ALLOWED_EMAILS` was empty at build time. |
+| No Google accounts are allowed yet | `VITE_ALLOWED_EMAILS` was empty at build time. On the live site, set the GitHub Actions repository variable and deploy again. |
 | This Google account is not on the list | The address is not in `VITE_ALLOWED_EMAILS`, or it is a different Google account than you think. |
 | Access blocked / app not verified | The consent screen is in Testing and this person is not a test user, or they did not click Advanced → Go to Newland Cam. |
 | `redirect_uri_mismatch` | The live address, including `https` and the trailing slash, is not in Authorized redirect URIs. |

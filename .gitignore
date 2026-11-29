@@ -15,7 +15,8 @@ dev-dist
 .env
 .env.local
 .env.*.local
-# Production client ID is public and committed so `npm run build` can deploy.
+# .env.production stays committed: it holds the public OAuth client ID only.
+# The sign-in allowlist is not stored in the repo.
 !.env.production
 !.env.example
 
