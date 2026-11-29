@@ -153,6 +153,47 @@ export async function setSetting(key: string, value: string): Promise<void> {
   await (await database()).put('settings', value, key)
 }
 
+const DEVICE_ID_KEY = 'deviceId'
+
+/** Stable id for this phone, stored only on the phone. Used on the uploading marker. */
+export async function getOrCreateDeviceId(): Promise<string> {
+  const existing = await getSetting(DEVICE_ID_KEY)
+  if (existing && /^[A-Za-z0-9-]{8,80}$/.test(existing)) return existing
+  const created = crypto.randomUUID()
+  await setSetting(DEVICE_ID_KEY, created)
+  return created
+}
+
+/**
+ * Point this phone's saved rows at the shared job id. The old jobsite row is
+ * removed. Call this only when merge replaced a local id.
+ */
+export async function retargetJobsiteId(fromId: string, toId: string): Promise<void> {
+  if (!fromId || fromId === toId) return
+  const db = await database()
+  const uploads = await db.getAll('uploads')
+  for (const upload of uploads) {
+    if (upload.jobsiteId !== fromId) continue
+    await db.put('uploads', { ...upload, jobsiteId: toId })
+  }
+  const notes = await db.getAll('savedNotes')
+  for (const note of notes) {
+    if (note.jobsiteId !== fromId) continue
+    await db.put('savedNotes', { ...note, jobsiteId: toId })
+  }
+  const prefix = `${fromId}:`
+  for (const key of await db.getAllKeys('hashes')) {
+    if (typeof key !== 'string' || !key.startsWith(prefix)) continue
+    const value = await db.get('hashes', key)
+    if (!value) continue
+    await db.put('hashes', value, `${toId}:${key.slice(prefix.length)}`)
+    await db.delete('hashes', key)
+  }
+  const draft = await db.get('voiceDrafts', VOICE_DRAFT_KEY)
+  if (draft?.jobsiteId === fromId) await db.put('voiceDrafts', { ...draft, jobsiteId: toId }, VOICE_DRAFT_KEY)
+  await db.delete('jobsites', fromId)
+}
+
 export async function loadVoiceDraft(): Promise<VoiceDraftRecord | undefined> {
   return (await database()).get('voiceDrafts', VOICE_DRAFT_KEY)
 }

@@ -10,6 +10,20 @@ import {
   metadataWithoutModifiedTime,
   pickRootFolder,
 } from './driveMeta'
+import {
+  JOB_ID_KEY,
+  JOB_STATUS_KEY,
+  UPLOADING_AT_KEY,
+  UPLOADING_DEVICE_KEY,
+  isJobStatus,
+  isMarkerFresh,
+  parseFolderMeta,
+  parseJobId,
+  type JobStatus,
+  type ParsedFolderMeta,
+  type StampJobIdResult,
+  type UploadMarker,
+} from './jobFolderMeta'
 import { DriveAuthError, DriveRequestError, NetworkError } from './queuePolicy'
 import { chooseExistingFolder, cleanFolderName, driveNameSearchToken, escapeDriveQuery, normalizeName } from './normalize'
 import type { UploadMeta } from '../types'
@@ -18,7 +32,19 @@ const FOLDER_MIME = DRIVE_FOLDER_MIME
 const FILES = 'https://www.googleapis.com/drive/v3/files'
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files'
 
-export type DriveFolder = { id: string; name: string; trashed?: boolean; mimeType?: string }
+export type DriveFolder = {
+  id: string
+  name: string
+  trashed?: boolean
+  mimeType?: string
+  appProperties?: Record<string, string>
+}
+
+export type JobFolderRead = { ok: true; meta: ParsedFolderMeta } | { ok: false; reason: 'unknown' }
+
+export type MarkerWriteResult =
+  | { ok: true; marker: UploadMarker | null }
+  | { ok: false; reason: 'unknown' }
 
 export type DriveListedFile = {
   id: string
@@ -63,6 +89,18 @@ export class DriveClient {
     return (await response.json()) as T
   }
 
+  /**
+   * Patch private appProperties. Drive merges the keys in this body.
+   * A null value clears that key. Other keys on the folder stay.
+   */
+  private async patchAppProperties(id: string, appProperties: Record<string, string | null>): Promise<void> {
+    await this.requestJson(`${FILES}/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id,appProperties`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ appProperties }),
+    })
+  }
+
   /** Rename a folder this app created. `drive.file` can update those; full drive can too. */
   async renameFolder(id: string, name: string): Promise<string> {
     const cleaned = cleanFolderName(name)
@@ -97,6 +135,139 @@ export class DriveClient {
     return (await response.json()) as DriveFolder
   }
 
+  /**
+   * Read a job folder's private appProperties. A failed or incomplete read is
+   * unknown: callers must not guess, and must not write over data they could
+   * not see. Sign-in expiry still throws so the app can renew.
+   */
+  async readJobFolder(id: string): Promise<JobFolderRead> {
+    try {
+      const url = `${FILES}/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id,mimeType,trashed,appProperties`
+      const response = await this.request(url)
+      if (!response.ok) return { ok: false, reason: 'unknown' }
+      const body = (await response.json()) as {
+        id?: string
+        mimeType?: string
+        trashed?: boolean
+        appProperties?: Record<string, string> | null
+      }
+      if (!body.id || body.mimeType !== FOLDER_MIME || body.trashed) return { ok: false, reason: 'unknown' }
+      return { ok: true, meta: parseFolderMeta(body.appProperties) }
+    } catch (error) {
+      if (error instanceof DriveAuthError) throw error
+      return { ok: false, reason: 'unknown' }
+    }
+  }
+
+  /**
+   * Write a job id only when the folder does not already have one.
+   *
+   * Two phones can both read "missing" and both write. Drive keeps whichever
+   * write landed last. This re-reads after the write and returns the id that
+   * is stored, including when that id belongs to the other phone. A failed
+   * read does not write.
+   */
+  async stampJobFolderId(folderId: string, proposedId: string): Promise<StampJobIdResult> {
+    const proposed = parseJobId({ [JOB_ID_KEY]: proposedId })
+    if (!proposed) return { ok: false, reason: 'unknown' }
+    const read = await this.readJobFolder(folderId)
+    if (!read.ok) return { ok: false, reason: 'unknown' }
+    if (read.meta.jobId) return { ok: true, jobId: read.meta.jobId, outcome: 'existing' }
+    try {
+      await this.patchAppProperties(folderId, { [JOB_ID_KEY]: proposed })
+    } catch (error) {
+      if (error instanceof DriveAuthError) throw error
+      return { ok: false, reason: 'unknown' }
+    }
+    const after = await this.readJobFolder(folderId)
+    if (!after.ok || !after.meta.jobId) return { ok: false, reason: 'unknown' }
+    return {
+      ok: true,
+      jobId: after.meta.jobId,
+      outcome: after.meta.jobId === proposed ? 'stamped' : 'adopted',
+    }
+  }
+
+  /**
+   * Find or create a job folder, then stamp a job id. The folder id is
+   * returned even when the stamp could not be confirmed.
+   */
+  async ensureJobFolder(
+    parentId: string,
+    name: string,
+    proposedJobId: string,
+  ): Promise<{ folderId: string; stamp: StampJobIdResult }> {
+    const folderId = await this.ensureChild(parentId, name)
+    const stamp = await this.stampJobFolderId(folderId, proposedJobId)
+    return { folderId, stamp }
+  }
+
+  async readJobStatus(folderId: string): Promise<JobStatus | 'unknown'> {
+    const read = await this.readJobFolder(folderId)
+    if (!read.ok) return 'unknown'
+    return read.meta.status
+  }
+
+  /** Write status only. Archived and hidden stay different values. Does not move the folder. */
+  async writeJobStatus(folderId: string, status: JobStatus): Promise<JobStatus | 'unknown'> {
+    if (!isJobStatus(status)) return 'unknown'
+    const read = await this.readJobFolder(folderId)
+    if (!read.ok) return 'unknown'
+    try {
+      await this.patchAppProperties(folderId, { [JOB_STATUS_KEY]: status })
+    } catch (error) {
+      if (error instanceof DriveAuthError) throw error
+      return 'unknown'
+    }
+    const after = await this.readJobFolder(folderId)
+    if (!after.ok) return 'unknown'
+    return after.meta.status
+  }
+
+  /**
+   * Mark this device as uploading. A fresh marker from another device is left
+   * in place so this phone does not hide that upload.
+   */
+  async setUploadingMarker(folderId: string, deviceId: string, now = Date.now()): Promise<MarkerWriteResult> {
+    const read = await this.readJobFolder(folderId)
+    if (!read.ok) return { ok: false, reason: 'unknown' }
+    const current = read.meta.marker
+    if (current?.deviceId && current.deviceId !== deviceId && isMarkerFresh(current.atMs, now)) {
+      return { ok: true, marker: current }
+    }
+    try {
+      await this.patchAppProperties(folderId, {
+        [UPLOADING_AT_KEY]: new Date(now).toISOString(),
+        [UPLOADING_DEVICE_KEY]: deviceId,
+      })
+    } catch (error) {
+      if (error instanceof DriveAuthError) throw error
+      return { ok: false, reason: 'unknown' }
+    }
+    const after = await this.readJobFolder(folderId)
+    if (!after.ok) return { ok: false, reason: 'unknown' }
+    return { ok: true, marker: after.meta.marker }
+  }
+
+  /** Clear the marker only when it still belongs to this device. */
+  async clearUploadingMarker(folderId: string, deviceId: string): Promise<MarkerWriteResult> {
+    const read = await this.readJobFolder(folderId)
+    if (!read.ok) return { ok: false, reason: 'unknown' }
+    if (!read.meta.marker || read.meta.marker.deviceId !== deviceId) return { ok: true, marker: read.meta.marker }
+    try {
+      await this.patchAppProperties(folderId, {
+        [UPLOADING_AT_KEY]: null,
+        [UPLOADING_DEVICE_KEY]: null,
+      })
+    } catch (error) {
+      if (error instanceof DriveAuthError) throw error
+      return { ok: false, reason: 'unknown' }
+    }
+    const after = await this.readJobFolder(folderId)
+    if (!after.ok) return { ok: false, reason: 'unknown' }
+    return { ok: true, marker: after.meta.marker }
+  }
+
   private async listFiles(query: string): Promise<DriveFile[]> {
     const files: DriveFile[] = []
     let pageToken = ''
@@ -124,7 +295,12 @@ export class DriveClient {
       `'${escapeDriveQuery(parentId)}' in parents`,
     ].join(' and ')
     const files = await this.listFiles(query)
-    return files.map((file) => ({ id: file.id, name: file.name, mimeType: file.mimeType }))
+    return files.map((file) => ({
+      id: file.id,
+      name: file.name,
+      mimeType: file.mimeType,
+      appProperties: file.appProperties,
+    }))
   }
 
   async findRootFolders(): Promise<DriveFolder[]> {
