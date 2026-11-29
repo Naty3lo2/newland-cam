@@ -45,6 +45,14 @@ button {
   transform: scale(0.985);
 }
 
+/* Disabled status buttons still take their own tap. They must not fade: on
+   iPhone that shared opacity looked like both buttons were pressed. */
+.job-status-action:disabled {
+  opacity: 1;
+  color: inherit;
+  -webkit-text-fill-color: currentColor;
+}
+
 .file-input {
   position: absolute;
   width: 1px;
