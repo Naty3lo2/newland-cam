@@ -14,4 +14,4 @@ Keep one codebase. A company is a configuration change, mainly `src/config/brand
 
 Fixes should reach every company from the same code. Names, colors, and Drive folders are data, not a separate project.
 
-`brand.ts` does not yet cover a logo or per-client note types. Those are planned. See [ROADMAP.md](../ROADMAP.md).
+The header logo and photo are company settings in `brand.ts`. See [2026-11-28](2026-11-28-configurable-brand-header.md). Note types are still the fixed list in `src/lib/jobName.ts`. See [ROADMAP.md](../ROADMAP.md).

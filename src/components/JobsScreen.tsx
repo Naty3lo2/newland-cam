@@ -31,9 +31,8 @@ export function JobsScreen() {
   const hidden = [...grouped.hidden].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
 
   return (
-    <div className="flex flex-col pt-8 pb-6">
-      <p className="text-[11px] font-medium tracking-[0.18em] text-[var(--nc-sage)]">{brand.companyName.toUpperCase()}</p>
-      <h1 className="mt-1 text-[32px] font-semibold tracking-tight">Jobs</h1>
+    <div className="flex flex-col pt-4 pb-6">
+      <h1 className="text-[32px] font-semibold tracking-tight">Jobs</h1>
       <p className="mt-1 text-[14px] text-[var(--nc-muted)]">Projects saved on this phone</p>
 
       {driveWarning && <p className="mt-4 rounded-2xl bg-[var(--nc-card)] px-3.5 py-3 text-[13px] leading-snug text-[var(--nc-warn)]">{driveWarning}</p>}

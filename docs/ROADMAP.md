@@ -14,6 +14,7 @@ Three lists. Built is in the code today. In testing is the field trial. Planned 
 - Quiet renewal of the one-hour Google token.
 - Trash only for files this app stamped. Folders and other people's files are refused.
 - The sign-in allowlist comes from the GitHub Actions variable `VITE_ALLOWED_EMAILS`.
+- A company header on Camera, Jobs, and Uploads. The logo, the photo, and the colors are set in `src/config/brand.ts`.
 
 The build called v1.0.0 is commit `76a7c85`. The allowlist change came after that. See [CHANGELOG.md](../CHANGELOG.md).
 
@@ -29,7 +30,7 @@ Unverified: Jamie is not named in the repository. Nataly and Ryan are named in [
 
 - Delete a jobsite, in December.
 - Ready for social media, in December.
-- A logo field, and note types that can differ per company, both in `src/config/brand.ts`.
+- Note types that can differ per company, in `src/config/brand.ts`.
 - An App Store app. The Home Screen website comes first.
 - A public sale. That needs the narrower `drive.file` scope and Google's OAuth verification. Newland stays on the full Drive scope until then.
 - A web address of CUB³D Cam's own. The Newland link stays.

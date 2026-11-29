@@ -20,6 +20,8 @@ The live site is GitHub Pages, under `/newland-cam/`. Local development stays at
 ## Folder map
 
 - `src/config/brand.ts` — the company settings. This is the white-label point.
+- `src/config/headerBrand.ts` — fills in a header when a company leaves a field blank.
+- `public/brand/` — that company's header photo and logo.
 - `src/components/` — the screens: camera, jobs, uploads, notes, and sheets.
 - `src/state/` — the shared app state.
 - `src/lib/` — sign-in, Drive, the queue, photos, notes, and job names.
@@ -133,13 +135,35 @@ Do not skip the fresh read, do not trash folders, and do not trash from a filena
 
 ## White-label point
 
-`src/config/brand.ts` is how a company is customized. It holds the company name, app name, colors, Drive folder names, photo tags, speech language, how far a GPS pin can sit from a jobsite, the Google scopes, and per-company switches such as `features.archiveHide`. Newland's Archive & Hide switch is on. Another company turns it on or off in that same file.
+`src/config/brand.ts` is how a company is customized. It holds the company name, app name, colors, the header photo and logo, Drive folder names, photo tags, speech language, how far a GPS pin can sit from a jobsite, the Google scopes, and per-company switches such as `features.archiveHide`. Newland's Archive & Hide switch is on. Another company turns it on or off in that same file.
 
 It does not hold email addresses. Those are the `VITE_ALLOWED_EMAILS` variable. See [GOOGLE_CLOUD.md](GOOGLE_CLOUD.md).
 
+## Branding a new company
+
+Change `src/config/brand.ts`. Put that company's files in `public/brand/`, the way Newland's files live in `public/brand/newland/`. Do not fork the repo. Home Screen icons are still drawn from the colors by `scripts/generate-assets.py`.
+
+The header is the bar at the top of Camera, Jobs, and Uploads. The photo is the back layer. The logo and the words are the front layer, at full opacity. The fade over the photo uses the app background, `--nc-bg`, which `src/main.tsx` sets from `colors.background`. `headerGradientStrength` sets the CSS variable `--nc-header-gradient` (0 to 1 becomes 0% to 100%).
+
+| Field | What it is | If you leave it out |
+| --- | --- | --- |
+| `logo` | Transparent mark, a path inside `public/` | Name only, no mark |
+| `appName` | Name next to the logo. The header shows it in lowercase. The Home Screen title keeps the capital letters. | `Cam` |
+| `subtitle` | Small line under the name, letter-spaced | No subtitle |
+| `headerImage` | Wide background photo, WebP | Plain plate, no photo |
+| `headerImageFallback` | JPEG of that same photo, for an older browser | The WebP is used alone |
+| `backgroundColor` | Color of the plate behind the photo | `var(--nc-bg)` |
+| `accentPrimary` | Color of the name | `var(--nc-text)` |
+| `accentSecondary` | Color of the subtitle | `var(--nc-muted)` |
+| `headerGradientStrength` | How strongly the photo fades into the app background. `0` is clearer. `1` is heavier. | `0.85` |
+| `headerHeight` | Height of the header below the notch, in pixels. The notch is added on top. | `104` |
+
+Keep `backgroundColor` the same hex as `colors.background`. The fade reads `--nc-bg`, not a second guessed color. A blank `logo` or `headerImage` is the same as leaving it out.
+
+The photo is anchored to the right and cropped with `object-fit: cover`. It is not stretched. Screen titles such as Jobs and Uploads stay under the header.
+
 Still fixed outside `brand.ts`, and still planned as per-client settings:
 
-- A logo. Icons today are drawn from the colors by `scripts/generate-assets.py`.
 - Note types. They are the fixed list in `src/lib/jobName.ts` (site walk, measurements, client ask, scope change, progress).
 
 Job types (Bathroom, Kitchen, Addition, ADU, Remodel) are also fixed in `src/lib/jobName.ts`. Moving those into `brand.ts` is not decided yet.

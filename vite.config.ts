@@ -98,7 +98,7 @@ export default defineConfig(({ mode }) => {
         workbox: {
           skipWaiting: true,
           clientsClaim: true,
-          globPatterns: ['**/*.{js,css,html,svg,png,webmanifest,ico}'],
+          globPatterns: ['**/*.{js,css,html,svg,png,jpg,jpeg,webp,webmanifest,ico}'],
           navigateFallback: 'index.html',
         },
         devOptions: { enabled: false },

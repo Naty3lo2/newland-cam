@@ -21,7 +21,7 @@ export function UploadsScreen() {
   const finished = uploads.filter((item) => item.status === 'done' || item.status === 'duplicate')
 
   return (
-    <div className="flex flex-col pt-8 pb-6">
+    <div className="flex flex-col pt-4 pb-6">
       <p className="text-[11px] font-medium tracking-[0.18em] text-[var(--nc-sage)]">ON THIS PHONE</p>
       <h1 className="mt-1 text-[32px] font-semibold tracking-tight">Uploads</h1>
       <p className="mt-1 text-[14px] text-[var(--nc-muted)]" data-testid="queue-summary">
