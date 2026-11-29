@@ -184,7 +184,7 @@ Do this in **Safari**, not Chrome, and do it on Ryan’s phone and on yours.
 3. Tap **Add to Home Screen**.
 4. Name it **Newland Cam**.
 5. Tap Add.
-6. Open the icon. It should be full screen, dark, with the camera, the gold **Take Photos** button, and **Dump Photos**.
+6. Open the icon. It should be full screen, dark, with the camera, the gold **Take Photos** button, and **Upload Photos**.
 
 The icon picture is the company logo on a charcoal square. iPhone remembers the old picture. After the icon changes, delete Newland Cam from the Home Screen (touch and hold the icon, then remove it). Then add the site again from Safari. Deleting that icon does not delete photos in Drive. Opening the old icon does not refresh the picture.
 
@@ -198,7 +198,7 @@ Sign in from that Home Screen icon, not only from the Safari tab. iOS keeps the 
 4. Take two photos with **Take Photos**. Tag one **Before**.
 5. Put the phone in airplane mode and take one more. It should stay in **Uploads** as waiting, not as sent.
 6. Turn the network back on. Reconnect if Google asks. The waiting photo should send.
-7. From the camera roll, **Dump Photos** and select older pictures from more than one site if you have them. Each photo should suggest a jobsite from **its own** location. A photo with no location must say that where Ryan is standing was not used.
+7. From the camera roll, tap **Upload Photos** and select older pictures from more than one site if you have them. Each photo should suggest a jobsite from **its own** location. A photo with no location must say that where Ryan is standing was not used.
 8. Add a voice note, or type one if the mic button is missing. It should show up as a text file in that jobsite’s **Jobsite Notes** folder.
 9. Open the file in Drive and confirm it is still private.
 

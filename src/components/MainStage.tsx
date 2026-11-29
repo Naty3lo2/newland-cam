@@ -12,7 +12,7 @@ export function MainStage() {
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <BrandHeader />
       <div className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-[18px]">
-        {api.connection && <Banner banner={api.connection} />}
+        {api.tab !== 'camera' && api.connection && <Banner banner={api.connection} />}
         {api.tab === 'camera' && <CameraHome />}
         {api.tab === 'jobs' && <JobsScreen />}
         {api.tab === 'uploads' && <UploadsScreen />}
