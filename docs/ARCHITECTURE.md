@@ -40,7 +40,7 @@ flowchart LR
   phone[Phone] --> queue[Queue saved on the phone]
   queue --> drive[Company Google Drive]
   drive --> job[One job folder]
-  job --> slots[Before, Progress, After, Uncategorized, Notes]
+  job --> slots[Before, Progress, After, Photos, Notes]
 ```
 
 A photo is taken in the app, or chosen from the camera roll. A note is spoken or typed. The original file is stored in the queue on the phone. Losing signal does not drop a file that was already queued.
@@ -54,9 +54,15 @@ Company folder
       Before
       Progress
       After
-      Uncategorized
+      Photos
       Jobsite Notes
 ```
+
+Photos is the folder for a picture with no Before, Progress, or After tag. The name is `defaultTag` in `src/config/brand.ts`.
+
+An existing job may still have a folder named Uncategorized. The first upload into that job, or the first time its files are listed, renames that direct child folder to Photos when Photos is not already there. The files stay in the folder. Matching ignores capital letters and surrounding spaces. If both folders are already there, the app leaves both. It does not merge them, move files between them, or trash either one. New untagged photos go to Photos. If the rename fails, untagged photos keep going into Uncategorized and Photos is not created. A folder named Uncategorized that is nested inside another folder is not renamed.
+
+Ryan's Front Desk and Estimator bots read these folders. They should look for Photos first and fall back to Uncategorized. They should not assume the two folders were merged. If both are present, photos may be in either one. Unverified: those bots are not in this repository.
 
 The app matches folders that already exist. Differences in capital letters or dashes do not create a second folder. The same photo bytes are not uploaded twice to the same job.
 

@@ -1,4 +1,4 @@
-import { brand } from '../config/brand'
+import { resolveTag } from '../config/brand'
 import { useApp } from '../state/useApp'
 import { Sheet } from './Sheet'
 import { Thumb } from './Thumb'
@@ -39,7 +39,7 @@ export function CaptureSession() {
       }
     >
       <p className="text-[14px] text-[var(--nc-muted)]">
-        {activeJobsite ? activeJobsite.name : 'No jobsite'} · {tag ?? brand.defaultTag}
+        {activeJobsite ? activeJobsite.name : 'No jobsite'} · {resolveTag(tag)}
       </p>
       {latest && (
         <div className="mt-3 overflow-hidden rounded-[20px] bg-[var(--nc-card)]">

@@ -61,3 +61,31 @@ export function chooseExistingFolder<T extends { id: string; name: string }>(
   if (matches.length === 0) return null
   return matches.find((folder) => folder.name === desiredName) ?? matches[0] ?? null
 }
+
+/** The old folder name for a photo that had no Before / Progress / After tag. */
+export const LEGACY_UNTAGGED_FOLDER = 'Uncategorized'
+
+/**
+ * True when this company's untagged folder is no longer named Uncategorized.
+ * Matching ignores capital letters and surrounding spaces, same as other folder names.
+ */
+export function defaultTagReplacesUncategorized(defaultTag: string): boolean {
+  return normalizeName(defaultTag) !== normalizeName(LEGACY_UNTAGGED_FOLDER)
+}
+
+export type UntaggedFolderPlan = { action: 'skip' } | { action: 'rename'; folderId: string } | { action: 'leave' }
+
+/**
+ * Decide what to do with a direct child named Uncategorized.
+ * Rename only when the new default folder is missing. Both folders means leave them.
+ */
+export function planUntaggedFolderRename(
+  folders: readonly { id: string; name: string }[],
+  defaultTag: string,
+): UntaggedFolderPlan {
+  if (!defaultTagReplacesUncategorized(defaultTag)) return { action: 'skip' }
+  const legacy = chooseExistingFolder(folders, LEGACY_UNTAGGED_FOLDER)
+  const current = chooseExistingFolder(folders, defaultTag)
+  if (legacy && !current) return { action: 'rename', folderId: legacy.id }
+  return { action: 'leave' }
+}

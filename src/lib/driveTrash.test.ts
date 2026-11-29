@@ -22,7 +22,7 @@ function meta(): UploadMeta {
     hint: 'Jobsite note',
     jobsiteId: 'site-1',
     jobsiteName: '2026-11 Bodkin - 616 Sunset Dr - ADU',
-    tag: 'Uncategorized',
+    tag: 'Photos',
     byteSize: 20,
     progress: 0,
     error: null,

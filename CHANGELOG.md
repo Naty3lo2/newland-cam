@@ -6,6 +6,8 @@ The version in `package.json` is `1.0.0`. The build id the app can show is the s
 
 ### Changed
 
+- Untagged photos for Newland go in a folder named Photos. The name is `defaultTag` in `src/config/brand.ts`. The first upload to a job, or listing that job's files, renames a direct child folder named Uncategorized to Photos when Photos is not already there. The photos stay in the folder. If both folders are already there, neither one is merged, moved, or trashed. A photo queued as Uncategorized uploads into Photos, so the old folder is not created again. If the rename fails, new untagged photos keep using Uncategorized and Photos is not created. Another company whose default folder is still Uncategorized is left alone.
+
 - The Camera tab follows the approved screen. The order is the jobsite, the photo category, Take Photos, Upload Photos, the voice note, then Drive status. The camera-roll button says Upload Photos and still opens the same review. Signed in, Camera shows “Connected to Google Drive”. A connection problem still shows the full warning card. Jobs and Uploads keep that warning at the top. Photos, the queue, voice, and Drive are unchanged.
 
 - The Home Screen icon and the favicon use the company logo on a solid charcoal square. Set `appIcon` and `iconBackgroundColor` in `src/config/brand.ts`. Newland uses the transparent n mark. A company with no logo keeps the gold camera icon. Rebuild with `npm run icons`. iPhones cache the Home Screen icon: delete the app from the Home Screen and add it again from Safari.

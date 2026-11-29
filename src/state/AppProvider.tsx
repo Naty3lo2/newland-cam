@@ -275,7 +275,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           )
           .sort((a, b) => a.createdAt - b.createdAt)[0]
         if (!next) break
-        const claimed: UploadMeta = { ...next, status: 'uploading', progress: 0.02, error: null }
+        const claimed: UploadMeta = {
+          ...next,
+          tag: resolveTag(next.tag),
+          status: 'uploading',
+          progress: 0.02,
+          error: null,
+        }
         await putUpload(claimed)
         replaceUpload(claimed)
         const blob = await getBlob(claimed.id)
@@ -377,7 +383,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (storedId && !active) localStorage.removeItem(LAST_KEY)
       dispatch({
         jobsites,
-        uploads,
+        uploads: uploads.map((item) => ({ ...item, tag: resolveTag(item.tag) })),
         savedNotes,
         activeJobsiteId: active,
         selectionSource: active ? (localStorage.getItem(SOURCE_KEY) === 'gps' ? 'gps' : 'manual') : null,

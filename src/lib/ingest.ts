@@ -1,4 +1,4 @@
-import { brand, resolveTag } from '../config/brand'
+import { resolveTag } from '../config/brand'
 import type { GpsSource, IngestMode, Jobsite, UploadMeta } from '../types'
 import { readPhotoClock } from './exif'
 import {
@@ -213,7 +213,7 @@ function noteMeta(input: {
     hint: input.hint,
     jobsiteId: input.jobsite.id,
     jobsiteName: input.jobsite.name,
-    tag: brand.defaultTag,
+    tag: resolveTag(null),
     byteSize: input.byteSize,
     progress: 0,
     error: null,
