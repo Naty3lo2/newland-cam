@@ -4,6 +4,10 @@ The version in `package.json` is `1.0.0`. The build id the app can show is the s
 
 ## Unreleased
 
+### Changed
+
+- The Home Screen icon and the favicon use the company logo on a solid charcoal square. Set `appIcon` and `iconBackgroundColor` in `src/config/brand.ts`. Newland uses the transparent n mark. A company with no logo keeps the gold camera icon. Rebuild with `npm run icons`. iPhones cache the Home Screen icon: delete the app from the Home Screen and add it again from Safari.
+
 ### Added
 
 - A company header on Camera, Jobs, and Uploads. The photo, logo, name, and colors come from `src/config/brand.ts`. Newland uses the framing photo and the n mark. A company with no photo gets a plain bar. A company with no logo gets the name only. Screen titles stay under the header. Photos, Drive, and jobsite actions are unchanged.

@@ -15,4 +15,5 @@ Short notes: what was going on, what we chose, why, and the date. If a fact is n
 - [0011 The Newland link stays](0011-newland-link-stays.md)
 - [2026-11-28 Archive and hide folder metadata](2026-11-28-archive-hide-folder-metadata.md)
 - [2026-11-28 Configurable brand header](2026-11-28-configurable-brand-header.md)
+- [2026-11-28 Company logo on the Home Screen icon](2026-11-28-company-logo-app-icon.md)
 - [2026-11-29 Archive and hide on the Jobs screen](2026-11-29-archive-hide-on-the-jobs-screen.md)

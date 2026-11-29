@@ -20,6 +20,12 @@ const background = brandField('background')
 const backgroundDeep = brandField('backgroundDeep')
 const text = brandField('text')
 
+// Keep these in sync with ICON_CACHE_ID and ICON_ASSET_VERSION in src/config/appIcon.ts.
+// The new precache name makes phones drop the old icons. An iPhone Home Screen
+// icon still stays until someone deletes it and adds it again from Safari.
+const iconCacheId = 'newland-cam-icons-2'
+const iconAssetVersion = '2'
+
 /**
  * Production is GitHub Pages at https://naty3lo2.github.io/newland-cam/.
  * `npm run dev` stays at the site root so http://localhost:4731/ keeps working.
@@ -52,9 +58,14 @@ export default defineConfig(({ mode }) => {
     background_color: background,
     theme_color: background,
     icons: [
-      { src: `${base}pwa-192.png`, sizes: '192x192', type: 'image/png', purpose: 'any' as const },
-      { src: `${base}pwa-512.png`, sizes: '512x512', type: 'image/png', purpose: 'any' as const },
-      { src: `${base}pwa-maskable-512.png`, sizes: '512x512', type: 'image/png', purpose: 'maskable' as const },
+      { src: `${base}pwa-192.png?v=${iconAssetVersion}`, sizes: '192x192', type: 'image/png', purpose: 'any' as const },
+      { src: `${base}pwa-512.png?v=${iconAssetVersion}`, sizes: '512x512', type: 'image/png', purpose: 'any' as const },
+      {
+        src: `${base}pwa-maskable-512.png?v=${iconAssetVersion}`,
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'maskable' as const,
+      },
     ],
   }
 
@@ -75,6 +86,7 @@ export default defineConfig(({ mode }) => {
             .replaceAll('__BG__', background)
             .replaceAll('__DEEP__', backgroundDeep)
             .replaceAll('__TEXT__', text)
+            .replaceAll('__ICON_V__', iconAssetVersion)
         },
         configureServer(server) {
           server.middlewares.use('/manifest.webmanifest', (_req, res, next) => {
@@ -93,9 +105,19 @@ export default defineConfig(({ mode }) => {
         injectRegister: 'auto',
         base,
         scope: base,
-        includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'pwa-192.png', 'pwa-512.png', 'pwa-maskable-512.png'],
+        includeAssets: [
+          'favicon.ico',
+          'favicon-32.png',
+          'favicon-16.png',
+          'apple-touch-icon.png',
+          'pwa-192.png',
+          'pwa-512.png',
+          'pwa-maskable-512.png',
+        ],
         manifest,
         workbox: {
+          cacheId: iconCacheId,
+          cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,svg,png,jpg,jpeg,webp,webmanifest,ico}'],

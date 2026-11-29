@@ -8,8 +8,8 @@
  * at deploy time so addresses never have to be committed.
  *
  * The pre-paint background in index.html is filled from these colors by Vite.
- * Home-screen icons are generated from the same hex values by
- * `python3 scripts/generate-assets.py`.
+ * Home Screen icons are built by `npm run icons` from `appIcon` and
+ * `iconBackgroundColor`. A blank `appIcon` keeps the gold camera.
  */
 
 export const TAGS = ['Before', 'Progress', 'After', 'Uncategorized'] as const
@@ -37,6 +37,14 @@ export const brand = {
    * Path is inside `public/`. The header adds the site base (`/` locally, `/newland-cam/` on Pages).
    */
   logo: 'brand/newland/logo.png',
+  /**
+   * Home Screen icon. Path from the repo root to a transparent logo, or ''
+   * for the gold camera. `npm run icons` rebuilds the files. The phone rounds
+   * the square; this file does not.
+   */
+  appIcon: 'public/brand/newland/logo.png',
+  /** Solid square behind `appIcon`. Ignored when `appIcon` is blank. */
+  iconBackgroundColor: '#11161c',
   /** Background photo for the header. Wide, not a logo. Blank value is a plain plate. */
   headerImage: 'brand/newland/header.webp',
   headerImageFallback: 'brand/newland/header.jpg',
