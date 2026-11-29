@@ -1,0 +1,15 @@
+# Decisions
+
+Short notes: what was going on, what we chose, why, and the date. If a fact is not in the repository, the note says **Unverified**.
+
+- [0001 GitHub Pages web app](0001-github-pages-pwa.md)
+- [0002 Public repository for now](0002-public-repository.md)
+- [0003 Stay in Testing and renew quietly](0003-testing-mode-and-quiet-renewal.md)
+- [0004 Delete safeguard](0004-delete-safeguard.md)
+- [0005 Full Drive scope](0005-full-drive-scope.md)
+- [0006 Required job type](0006-required-job-type.md)
+- [0007 Allowlist in an Actions variable](0007-allowlist-actions-variable.md)
+- [0008 Pull requests only](0008-pull-requests-only.md)
+- [0009 One codebase](0009-one-codebase.md)
+- [0010 Stay on the Naty3lo2 account](0010-keep-the-naty3lo2-account.md)
+- [0011 The Newland link stays](0011-newland-link-stays.md)

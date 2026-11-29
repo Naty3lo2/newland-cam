@@ -1,0 +1,22 @@
+# Changelog
+
+The version in `package.json` is `1.0.0`. The build id the app can show is the short git commit.
+
+## Unreleased
+
+- The sign-in allowlist is no longer stored in the repository. The deploy build reads `VITE_ALLOWED_EMAILS` from a GitHub Actions repository variable, and it refuses to publish when that variable is empty. Commits `54f2b86` and `02d18dc`.
+- Added the project knowledge base under `docs/`, plus `AGENTS.md`, issue templates, and a pull request template.
+
+## v1.0.0
+
+Build `76a7c85` (2026-11-28).
+
+First field-test build of Newland Cam, the first CUB³D Cam company.
+
+- Home Screen web app that queues photos and notes on the phone and uploads the original files to the company Google Drive.
+- Job folders with a required job type, duplicate-name checks, and notes kept on the job.
+- Trash limited to files this app stamped. Folders and unstamped files are refused.
+- Quiet renewal of the one-hour Google sign-in, including on the iPhone Home Screen icon.
+- Published on GitHub Pages at https://naty3lo2.github.io/newland-cam/.
+
+The GitHub Release for this version should be created from commit `76a7c85`, not from later commits. The allowlist change is newer, so it stays in Unreleased.
