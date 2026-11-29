@@ -1,6 +1,6 @@
 # Roadmap
 
-Three lists. Built is in the code today. In testing is the field trial, plus work that is in the code but not turned on yet. Planned is not started.
+Three lists. Built is in the code today. In testing is the field trial. Planned is not started.
 
 ## Built
 
@@ -21,7 +21,7 @@ The build called v1.0.0 is commit `76a7c85`. The allowlist change came after tha
 
 Nataly, Ryan, and Jamie are trying the app on real jobs. The live site is https://naty3lo2.github.io/newland-cam/.
 
-- Archive & Hide, the data foundation. A job folder can store a shared id, a status (`active`, `archived`, or `hidden`), and an uploading marker. `features.archiveHide` in `src/config/brand.ts` is off, so this build does not write that data and the screens look the same. See [decisions/2026-11-28-archive-hide-folder-metadata.md](decisions/2026-11-28-archive-hide-folder-metadata.md).
+- Archive & Hide. Edit jobsite can archive a job or hide it from the app. The Jobs screen lists active jobs, with Archived and Hidden sections for restore and unhide. The Drive folder stays where it is. `features.archiveHide` is on in `src/config/brand.ts` for Newland. See [decisions/2026-11-29-archive-hide-on-the-jobs-screen.md](decisions/2026-11-29-archive-hide-on-the-jobs-screen.md).
 
 Unverified: Jamie is not named in the repository. Nataly and Ryan are named in [SETUP.md](../SETUP.md).
 

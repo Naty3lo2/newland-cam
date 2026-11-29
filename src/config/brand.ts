@@ -18,12 +18,12 @@ export const PICKER_TAGS = ['Before', 'Progress', 'After'] as const
 export type PickerTag = (typeof PICKER_TAGS)[number]
 
 /**
- * Per-company switches. Archive & Hide stays off until a later change turns
- * it on here. While it is off, the app does not write job-folder metadata
- * and the screens stay as they are. Do not fork the repo to turn it on.
+ * Per-company switches. Newland has Archive & Hide on. Another company
+ * changes this file; do not fork the repo. While `archiveHide` is off, the
+ * app does not write job-folder metadata and the Jobs screen stays one list.
  */
 export const features: { archiveHide: boolean } = {
-  archiveHide: false,
+  archiveHide: true,
 }
 
 export const brand = {

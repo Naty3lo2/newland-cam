@@ -1,6 +1,8 @@
 import { Check, MapPin, Plus } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { brand } from '../config/brand'
 import { formatDistance } from '../lib/geo'
+import { activeJobs } from '../lib/jobVisibility'
 import { useApp } from '../state/useApp'
 import { Sheet } from './Sheet'
 
@@ -8,12 +10,13 @@ export function JobsiteSheet() {
   const { jobsites, activeJobsite, nearby, selectJobsite, openAddJobsite, closeOverlay, assignIds } = useApp()
   const [query, setQuery] = useState('')
   const assigning = assignIds.length > 0
+  const listed = activeJobs(jobsites, brand.features.archiveHide)
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    const rows = [...jobsites].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+    const rows = [...listed].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
     if (!needle) return rows
     return rows.filter((jobsite) => `${jobsite.name} ${jobsite.address}`.toLowerCase().includes(needle))
-  }, [jobsites, query])
+  }, [listed, query])
 
   return (
     <Sheet title={assigning ? 'Choose a jobsite' : 'Jobsites'} onBack={closeOverlay}>
@@ -34,7 +37,7 @@ export function JobsiteSheet() {
           </div>
         </button>
       )}
-      {jobsites.length > 8 && (
+      {listed.length > 8 && (
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -43,12 +46,21 @@ export function JobsiteSheet() {
         />
       )}
       {filtered.length === 0 ? (
-        <div className="rounded-2xl bg-[var(--nc-card)] px-4 py-6 text-center">
-          <p className="text-[16px] font-medium">No jobsites yet</p>
-          <p className="mt-1 text-[14px] leading-snug text-[var(--nc-muted)]">
-            Add the project Ryan is walking onto. Pin it so the next visit can be suggested.
-          </p>
-        </div>
+        brand.features.archiveHide && listed.length === 0 && jobsites.length > 0 ? (
+          <div className="rounded-2xl bg-[var(--nc-card)] px-4 py-6 text-center">
+            <p className="text-[16px] font-medium">No active jobs</p>
+            <p className="mt-1 text-[14px] leading-snug text-[var(--nc-muted)]">
+              Restore or unhide a job from the Jobs tab.
+            </p>
+          </div>
+        ) : (
+          <div className="rounded-2xl bg-[var(--nc-card)] px-4 py-6 text-center">
+            <p className="text-[16px] font-medium">No jobsites yet</p>
+            <p className="mt-1 text-[14px] leading-snug text-[var(--nc-muted)]">
+              Add the project Ryan is walking onto. Pin it so the next visit can be suggested.
+            </p>
+          </div>
+        )
       ) : (
         <ul className="flex flex-col gap-2">
           {filtered.map((jobsite) => {

@@ -1,4 +1,5 @@
 import type { Tag } from './config/brand'
+import type { JobStatus } from './lib/jobFolderMeta'
 
 export type GpsSource = 'exif' | 'device' | 'none'
 export type SuggestionSource = 'exif' | 'selected' | 'none'
@@ -14,6 +15,11 @@ export type Jobsite = {
   driveFolderId: string | null
   driveFolderName: string | null
   driveWebViewLink?: string | null
+  /**
+   * Last status confirmed with Drive. Missing means active.
+   * Screens ignore this while `features.archiveHide` is off.
+   */
+  status?: JobStatus
   createdAt: number
   lastUsedAt: number
 }

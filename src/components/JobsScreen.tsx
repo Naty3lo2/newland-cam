@@ -1,6 +1,9 @@
 import { MapPin, Plus } from 'lucide-react'
 import { brand } from '../config/brand'
 import { formatWhen } from '../lib/format'
+import type { JobStatus } from '../lib/jobFolderMeta'
+import { partitionJobs } from '../lib/jobVisibility'
+import type { Jobsite } from '../types'
 import { useApp } from '../state/useApp'
 
 export function JobsScreen() {
@@ -20,8 +23,12 @@ export function JobsScreen() {
     driveInfo,
     openJobsiteDrive,
     openJobFolder,
+    setJobStatus,
   } = useApp()
-  const rows = [...jobsites].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+  const grouped = partitionJobs(jobsites, brand.features.archiveHide)
+  const rows = [...grouped.active].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+  const archived = [...grouped.archived].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+  const hidden = [...grouped.hidden].sort((a, b) => b.lastUsedAt - a.lastUsedAt)
 
   return (
     <div className="flex flex-col pt-8 pb-6">
@@ -33,13 +40,20 @@ export function JobsScreen() {
       {driveInfo && <p className="mt-3 text-[13px] leading-snug text-[var(--nc-muted)]">{driveInfo}</p>}
 
       {rows.length === 0 ? (
-        <div className="mt-6 rounded-[22px] bg-[var(--nc-card)] px-4 py-8 text-center">
-          <MapPin className="mx-auto text-[var(--nc-gold)]" size={28} aria-hidden />
-          <p className="mt-3 text-[16px] font-medium">No jobsites yet</p>
-          <p className="mt-1 text-[14px] leading-snug text-[var(--nc-muted)]">
-            Add the first project. Pin it while you’re standing there, and Newland Cam can suggest it next time.
-          </p>
-        </div>
+        jobsites.length === 0 ? (
+          <div className="mt-6 rounded-[22px] bg-[var(--nc-card)] px-4 py-8 text-center">
+            <MapPin className="mx-auto text-[var(--nc-gold)]" size={28} aria-hidden />
+            <p className="mt-3 text-[16px] font-medium">No jobsites yet</p>
+            <p className="mt-1 text-[14px] leading-snug text-[var(--nc-muted)]">
+              Add the first project. Pin it while you’re standing there, and Newland Cam can suggest it next time.
+            </p>
+          </div>
+        ) : (
+          <div className="mt-6 rounded-[22px] bg-[var(--nc-card)] px-4 py-8 text-center">
+            <p className="text-[16px] font-medium">No active jobs</p>
+            <p className="mt-1 text-[14px] leading-snug text-[var(--nc-muted)]">Archived and hidden jobs are in the sections below.</p>
+          </div>
+        )
       ) : (
         <ul className="mt-5 flex flex-col gap-2">
           {rows.map((jobsite) => {
@@ -89,6 +103,19 @@ export function JobsScreen() {
         </ul>
       )}
 
+      {brand.features.archiveHide && (
+        <>
+          <JobStatusSection
+            testId="archived-jobs"
+            title="Archived jobs"
+            jobs={archived}
+            actionLabel="Restore"
+            onAction={setJobStatus}
+          />
+          <JobStatusSection testId="hidden-jobs" title="Hidden jobs" jobs={hidden} actionLabel="Unhide" onAction={setJobStatus} />
+        </>
+      )}
+
       <button
         type="button"
         onClick={openAddJobsite}
@@ -132,5 +159,45 @@ export function JobsScreen() {
         )}
       </section>
     </div>
+  )
+}
+
+function JobStatusSection({
+  testId,
+  title,
+  jobs,
+  actionLabel,
+  onAction,
+}: {
+  testId: string
+  title: string
+  jobs: Jobsite[]
+  actionLabel: string
+  onAction: (id: string, status: JobStatus) => Promise<void>
+}) {
+  return (
+    <details className="mt-4 rounded-[20px] border border-[var(--nc-line)] px-4 py-1" data-testid={testId}>
+      <summary className="min-h-11 cursor-pointer py-2 text-[15px] font-medium">
+        {title} ({jobs.length})
+      </summary>
+      {jobs.length === 0 ? (
+        <p className="pb-3 text-[13px] leading-snug text-[var(--nc-muted)]">None right now.</p>
+      ) : (
+        <ul className="flex flex-col gap-2 pb-3">
+          {jobs.map((jobsite) => (
+            <li key={jobsite.id} className="flex min-h-12 items-center gap-3 rounded-2xl bg-[var(--nc-card)] px-3 py-2">
+              <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{jobsite.name}</span>
+              <button
+                type="button"
+                onClick={() => void onAction(jobsite.id, 'active')}
+                className="pressable min-h-11 shrink-0 rounded-xl px-3 text-[14px] font-semibold text-[var(--nc-gold)]"
+              >
+                {actionLabel}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
   )
 }

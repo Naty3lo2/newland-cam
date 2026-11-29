@@ -104,8 +104,8 @@ afterEach(() => {
 })
 
 describe('job folder id', () => {
-  it('keeps Archive & Hide off', () => {
-    expect(brand.features.archiveHide).toBe(false)
+  it('turns Archive & Hide on for this company', () => {
+    expect(brand.features.archiveHide).toBe(true)
   })
 
   it('stamps a new folder, then re-reads the id', async () => {

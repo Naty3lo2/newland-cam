@@ -14,3 +14,4 @@ Short notes: what was going on, what we chose, why, and the date. If a fact is n
 - [0010 Stay on the Naty3lo2 account](0010-keep-the-naty3lo2-account.md)
 - [0011 The Newland link stays](0011-newland-link-stays.md)
 - [2026-11-28 Archive and hide folder metadata](2026-11-28-archive-hide-folder-metadata.md)
+- [2026-11-29 Archive and hide on the Jobs screen](2026-11-29-archive-hide-on-the-jobs-screen.md)
