@@ -3,7 +3,7 @@ import type { JobStatus } from './lib/jobFolderMeta'
 
 export type GpsSource = 'exif' | 'device' | 'none'
 export type SuggestionSource = 'exif' | 'selected' | 'none'
-export type UploadStatus = 'draft' | 'queued' | 'uploading' | 'done' | 'failed' | 'duplicate'
+export type UploadStatus = 'draft' | 'queued' | 'uploading' | 'done' | 'failed' | 'duplicate' | 'cancelled'
 export type IngestMode = 'capture' | 'dump' | 'note'
 
 export type Jobsite = {
@@ -52,6 +52,16 @@ export type UploadMeta = {
   createdAt: number
   batchId: string
   keepBlob: boolean
+  /**
+   * True only after the upload reports real bytes sent.
+   * Missing means the same as false, so an older row cannot show a fake percent.
+   */
+  progressKnown?: boolean
+  /**
+   * True when sending stopped because Google Drive needs a fresh sign-in.
+   * The row stays queued and is not retried until sign-in works again.
+   */
+  needsDriveAuth?: boolean
 }
 
 export type SavedNote = {

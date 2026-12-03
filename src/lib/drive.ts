@@ -25,7 +25,9 @@ import {
   type StampJobIdResult,
   type UploadMarker,
 } from './jobFolderMeta'
-import { DriveAuthError, DriveRequestError, NetworkError } from './queuePolicy'
+import { DriveAuthError, DriveRequestError, StalledError } from './queuePolicy'
+import { resolveUploadLimits, type UploadLimits } from './uploadLimits'
+import { fetchWithTimeout, sendBlobXhr, throwIfAborted } from './uploadTransfer'
 import {
   chooseExistingFolder,
   cleanFolderName,
@@ -76,24 +78,26 @@ export class DriveClient {
   readonly warning: { current: string | null } = { current: null }
   private readonly folderCache = new Map<string, string>()
   private readonly accessToken: string
+  private readonly limits: UploadLimits
 
-  constructor(accessToken: string) {
+  constructor(accessToken: string, limits?: Partial<UploadLimits>) {
     this.accessToken = accessToken
+    this.limits = resolveUploadLimits(limits)
   }
 
   private async request(url: string, init: RequestInit = {}): Promise<Response> {
-    let response: Response
-    try {
-      response = await fetch(url, {
+    const response = await fetchWithTimeout(
+      url,
+      {
         ...init,
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
           ...(init.headers ?? {}),
         },
-      })
-    } catch {
-      throw new NetworkError()
-    }
+      },
+      this.limits.requestMs,
+      () => new StalledError('Google Drive did not answer in time. The photo stays on this phone.'),
+    )
     if (response.status === 401) throw new DriveAuthError()
     return response
   }
@@ -553,9 +557,19 @@ export class DriveClient {
   }
 
   async findUploadedHash(hash: string, jobsiteFolderId: string): Promise<string | null> {
+    return this.findByStamp('contentHash', hash, jobsiteFolderId)
+  }
+
+  /** The phone's upload id, stamped beside the content hash. Filenames are not used. */
+  async findUploadedUploadId(uploadId: string, jobsiteFolderId: string): Promise<string | null> {
+    return this.findByStamp('uploadId', uploadId, jobsiteFolderId)
+  }
+
+  private async findByStamp(key: 'contentHash' | 'uploadId', value: string, jobsiteFolderId: string): Promise<string | null> {
+    if (!value) return null
     const query = [
       'trashed=false',
-      `appProperties has { key='contentHash' and value='${escapeDriveQuery(hash)}' }`,
+      `appProperties has { key='${key}' and value='${escapeDriveQuery(value)}' }`,
       `appProperties has { key='jobsiteFolderId' and value='${escapeDriveQuery(jobsiteFolderId)}' }`,
     ].join(' and ')
     try {
@@ -564,20 +578,29 @@ export class DriveClient {
     } catch (error) {
       if (!(error instanceof DriveRequestError) || error.status !== 400) throw error
       const broad = await this.listFiles(
-        `trashed=false and appProperties has { key='contentHash' and value='${escapeDriveQuery(hash)}' }`,
+        `trashed=false and appProperties has { key='${key}' and value='${escapeDriveQuery(value)}' }`,
       )
       const match = broad.find((file) => file.appProperties?.jobsiteFolderId === jobsiteFolderId)
       return match?.id ?? null
     }
   }
 
-  async upload(item: UploadMeta, blob: Blob, parentId: string, jobsiteFolderId: string, onProgress: (value: number) => void): Promise<string> {
+  async upload(
+    item: UploadMeta,
+    blob: Blob,
+    parentId: string,
+    jobsiteFolderId: string,
+    onProgress: (value: number) => void,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    throwIfAborted(signal)
     const metadata = driveFileMetadata(item, [parentId], jobsiteFolderId)
     try {
-      return await this.uploadWithMetadata(metadata, blob, onProgress)
+      return await this.uploadWithMetadata(metadata, blob, onProgress, signal)
     } catch (error) {
+      if (signal?.aborted) throw error
       if (error instanceof DriveRequestError && error.status === 400 && metadata.modifiedTime) {
-        return this.uploadWithMetadata(metadataWithoutModifiedTime(metadata), blob, onProgress)
+        return this.uploadWithMetadata(metadataWithoutModifiedTime(metadata), blob, onProgress, signal)
       }
       throw error
     }
@@ -587,7 +610,9 @@ export class DriveClient {
     metadata: Record<string, unknown>,
     blob: Blob,
     onProgress: (value: number) => void,
+    signal?: AbortSignal,
   ): Promise<string> {
+    throwIfAborted(signal)
     const session = await this.request(
       `${UPLOAD}?uploadType=resumable&supportsAllDrives=true&fields=id`,
       {
@@ -598,95 +623,76 @@ export class DriveClient {
           'X-Upload-Content-Length': String(blob.size),
         },
         body: JSON.stringify(metadata),
+        signal,
       },
     )
     if (session.ok) {
       const location = session.headers.get('Location')
-      if (location) return this.putBlob(location, blob, onProgress)
+      if (location) return this.putBlob(location, blob, onProgress, signal)
     } else if (session.status === 401) {
       throw new DriveAuthError()
     } else if (session.status !== 400) {
       throw new DriveRequestError(session.status, await session.text())
     }
-    return this.multipart(metadata, blob, onProgress)
+    return this.multipart(metadata, blob, onProgress, signal)
   }
 
-  private putBlob(url: string, blob: Blob, onProgress: (value: number) => void): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest()
-      xhr.open('PUT', url)
-      xhr.setRequestHeader('Content-Type', blob.type || 'application/octet-stream')
-      xhr.setRequestHeader('Content-Range', `bytes 0-${Math.max(0, blob.size - 1)}/${blob.size}`)
-      xhr.setRequestHeader('Authorization', `Bearer ${this.accessToken}`)
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total)
-      }
-      xhr.onload = () => {
-        if (xhr.status === 401) {
-          reject(new DriveAuthError())
-          return
-        }
-        if (xhr.status >= 200 && xhr.status < 300) {
-          try {
-            const body = JSON.parse(xhr.responseText) as { id?: string }
-            if (!body.id) {
-              reject(new DriveRequestError(xhr.status, 'Drive did not return a file id.'))
-              return
-            }
-            onProgress(1)
-            resolve(body.id)
-          } catch {
-            reject(new DriveRequestError(xhr.status, xhr.responseText))
-          }
-          return
-        }
-        reject(new DriveRequestError(xhr.status, xhr.responseText))
-      }
-      xhr.onerror = () => reject(new NetworkError())
-      xhr.onabort = () => reject(new NetworkError())
-      xhr.send(blob)
+  private async putBlob(url: string, blob: Blob, onProgress: (value: number) => void, signal?: AbortSignal): Promise<string> {
+    const result = await sendBlobXhr({
+      method: 'PUT',
+      url,
+      body: blob,
+      headers: {
+        'Content-Type': blob.type || 'application/octet-stream',
+        'Content-Range': `bytes 0-${Math.max(0, blob.size - 1)}/${blob.size}`,
+        Authorization: `Bearer ${this.accessToken}`,
+      },
+      limits: this.limits,
+      signal,
+      onProgress,
     })
+    return this.readUploadBody(result, onProgress)
   }
 
-  private multipart(metadata: Record<string, unknown>, blob: Blob, onProgress: (value: number) => void): Promise<string> {
+  private async multipart(
+    metadata: Record<string, unknown>,
+    blob: Blob,
+    onProgress: (value: number) => void,
+    signal?: AbortSignal,
+  ): Promise<string> {
     const boundary = `newland_${crypto.randomUUID()}`
     const head =
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
       `--${boundary}\r\nContent-Type: ${blob.type || 'application/octet-stream'}\r\n\r\n`
     const tail = `\r\n--${boundary}--`
     const body = new Blob([head, blob, tail])
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest()
-      xhr.open('POST', `${UPLOAD}?uploadType=multipart&supportsAllDrives=true&fields=id`)
-      xhr.setRequestHeader('Authorization', `Bearer ${this.accessToken}`)
-      xhr.setRequestHeader('Content-Type', `multipart/related; boundary=${boundary}`)
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total)
-      }
-      xhr.onload = () => {
-        if (xhr.status === 401) {
-          reject(new DriveAuthError())
-          return
-        }
-        if (xhr.status >= 200 && xhr.status < 300) {
-          try {
-            const parsed = JSON.parse(xhr.responseText) as { id?: string }
-            if (!parsed.id) {
-              reject(new DriveRequestError(xhr.status, xhr.responseText))
-              return
-            }
-            onProgress(1)
-            resolve(parsed.id)
-          } catch {
-            reject(new DriveRequestError(xhr.status, xhr.responseText))
-          }
-          return
-        }
-        reject(new DriveRequestError(xhr.status, xhr.responseText))
-      }
-      xhr.onerror = () => reject(new NetworkError())
-      xhr.send(body)
+    const result = await sendBlobXhr({
+      method: 'POST',
+      url: `${UPLOAD}?uploadType=multipart&supportsAllDrives=true&fields=id`,
+      body,
+      headers: {
+        Authorization: `Bearer ${this.accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      limits: this.limits,
+      signal,
+      onProgress,
     })
+    return this.readUploadBody(result, onProgress)
+  }
+
+  private readUploadBody(result: { status: number; responseText: string }, onProgress: (value: number) => void): string {
+    if (result.status === 401) throw new DriveAuthError()
+    if (result.status < 200 || result.status >= 300) throw new DriveRequestError(result.status, result.responseText)
+    try {
+      const body = JSON.parse(result.responseText) as { id?: string }
+      if (!body.id) throw new DriveRequestError(result.status, 'Drive did not return a file id.')
+      onProgress(1)
+      return body.id
+    } catch (error) {
+      if (error instanceof DriveRequestError || error instanceof DriveAuthError) throw error
+      throw new DriveRequestError(result.status, result.responseText)
+    }
   }
 }
 

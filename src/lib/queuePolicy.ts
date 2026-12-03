@@ -12,6 +12,29 @@ export class NetworkError extends Error {
   }
 }
 
+/** The attempt made no progress, or the Drive request did not answer in time. */
+export class StalledError extends Error {
+  constructor(message = 'The upload stalled. The photo stays on this phone.') {
+    super(message)
+    this.name = 'StalledError'
+  }
+}
+
+/** The person stopped this attempt. The file stays on the phone for a later retry. */
+export class CancelledError extends Error {
+  constructor(message = 'Upload cancelled. The photo stays on this phone.') {
+    super(message)
+    this.name = 'CancelledError'
+  }
+}
+
+/**
+ * Automatic tries before the row is marked failed.
+ * A crash counts. A manual Retry starts this count over.
+ * Tries 1, 2, and 3 wait and try again. Try 4 is saved as failed.
+ */
+export const MAX_AUTO_ATTEMPTS = 3
+
 export class DriveRequestError extends Error {
   readonly status: number
   readonly body: string
@@ -39,7 +62,7 @@ export function plainDriveError(status: number, body: string): string {
 }
 
 export type QueueDecision = {
-  status: 'queued' | 'failed'
+  status: 'queued' | 'failed' | 'cancelled'
   attempts: number
   retryAfter: number | null
   error: string
@@ -51,23 +74,34 @@ const BACKOFF_MS = [5_000, 15_000, 45_000]
 
 function isTransient(error: unknown): boolean {
   if (error instanceof NetworkError) return true
+  if (error instanceof StalledError) return true
   if (error instanceof TypeError) return true
   if (error instanceof DriveRequestError) return error.status === 429 || error.status >= 500
   return false
 }
 
 export function classifyUploadError(error: unknown, nextAttempts: number, now: number): QueueDecision {
+  if (error instanceof CancelledError) {
+    return {
+      status: 'cancelled',
+      attempts: Math.max(0, nextAttempts - 1),
+      retryAfter: null,
+      error: 'Cancelled. The photo stays on this phone.',
+      stop: false,
+      authExpired: false,
+    }
+  }
   if (error instanceof DriveAuthError) {
     return {
       status: 'queued',
       attempts: Math.max(0, nextAttempts - 1),
       retryAfter: null,
-      error: 'Google Drive sign-in expired. Reconnect, then these photos will send.',
+      error: 'Google Drive reconnection required',
       stop: true,
       authExpired: true,
     }
   }
-  if (isTransient(error) && nextAttempts < 4) {
+  if (isTransient(error) && nextAttempts <= MAX_AUTO_ATTEMPTS) {
     const delay = BACKOFF_MS[nextAttempts - 1] ?? 45_000
     const message = error instanceof Error ? error.message : 'Could not reach Google Drive.'
     return {

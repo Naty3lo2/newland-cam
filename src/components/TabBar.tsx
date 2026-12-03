@@ -1,6 +1,7 @@
 import { Camera, CloudUpload, Folder } from 'lucide-react'
 import { appBuild } from '../buildId'
 import { brand } from '../config/brand'
+import { pendingUploadCount } from '../lib/format'
 import { useApp, type TabId } from '../state/useApp'
 
 const tabs: { id: TabId; label: string; icon: typeof Camera }[] = [
@@ -11,9 +12,7 @@ const tabs: { id: TabId; label: string; icon: typeof Camera }[] = [
 
 export function TabBar() {
   const { tab, setTab, uploads } = useApp()
-  const waiting = uploads.filter((item) =>
-    item.status === 'draft' || item.status === 'queued' || item.status === 'uploading' || item.status === 'failed',
-  ).length
+  const waiting = pendingUploadCount(uploads)
   return (
     <nav
       className="shrink-0 border-t border-[var(--nc-line)] bg-[var(--nc-bg)] px-2 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))]"

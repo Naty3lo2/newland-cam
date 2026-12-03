@@ -66,6 +66,24 @@ Ryan's Front Desk and Estimator bots read these folders. They should look for Ph
 
 The app matches folders that already exist. Differences in capital letters or dashes do not create a second folder. The same photo bytes are not uploaded twice to the same job.
 
+## Upload queue
+
+The queue lives in IndexedDB, database version 3. The original file stays there until Drive confirms the upload. A photo keeps its job, category, capture time, and location on that row. A written note keeps its text. A voice note keeps its audio. This app does not store photo markup. There is no markup field.
+
+The row’s id is stable. It is also written on the Drive file as `uploadId`, next to `contentHash` and `jobsiteFolderId`. Before each send, the app looks for that id or that hash in the job. It does not decide from the file name. If Drive already has the file, the row is marked already there and the bytes are not sent again.
+
+The screen says “Preparing upload” until Drive reports bytes. Then it says “Sending — XX%”. It does not show a percent before that.
+
+One attempt stops if the file upload sends no new bytes for 45 seconds, if the whole attempt passes 5 minutes, or if one Drive request passes 45 seconds. Those three limits are `stallMs`, `attemptMs`, and `requestMs` in `src/lib/uploadLimits.ts`. `upload` in `src/config/brand.ts` can change them for a company. The 5 minute limit also covers a hang that is not the file upload. The next photo is not left waiting past that.
+
+A dropped connection, a stall, HTTP 429, and a Drive server error use the existing waits and then try again. The attempt count is stored on the row, so a restart does not reset it. After the limit, the row says “Upload failed — Retry”. A manual Retry starts the count over. If Google sign-in has expired, sending stops, the rows stay queued, and the line is “Google Drive reconnection required”.
+
+If the app closed or the send hung, startup, coming back to the screen, coming online, and `pageshow` put an `uploading` row with no live attempt back to `queued`, or to `failed` when the automatic tries are used up. A send that is still moving is left alone. Two of those events cannot start the same photo twice.
+
+Cancel stops the live request and keeps the file. Remove deletes only the phone’s copy. It asks first when Drive has not confirmed the file. It does not call `trashFile`.
+
+The “saved on this phone” line is shown only after the file is read back from the phone.
+
 ## Job folder metadata
 
 A job folder can carry private Drive `appProperties`. Only this OAuth client can read the values it wrote. The keys are:
@@ -98,7 +116,9 @@ The phone also stores the last status it confirmed, on the jobsite saved on the 
 
 Archive, Hide, Restore, and Unhide need a connection, because the status is written to Drive. Offline, they stop and leave the job as it was.
 
-They also stop while uploads for that job are still going. That means this phone's queue has a pending or in-progress item for the job, or the folder's uploading marker is newer than 15 minutes. The message is: "Uploads are still going for this job. Try again when they finish."
+They also stop while uploads for that job are still going. That means this phone's queue has a queued item for the job, or an upload that is actually in progress, or the folder's uploading marker is newer than 15 minutes. An `uploading` row left behind by a closed or hung app does not count, and neither does a failed or cancelled row. The message is: "Uploads are still going for this job. Try again when they finish."
+
+Archive and Hide do not remove photos that are still queued. Those photos stay on the phone and still upload into that job's folder.
 
 Signed-in people on the allowlist can use these actions. This does not add roles.
 

@@ -96,7 +96,7 @@ export async function changeJobStatus(input: {
   online: boolean
   job: { id: string; driveFolderId: string | null; status?: JobStatus }
   next: JobStatus
-  uploads: readonly { jobsiteId: string | null; status: string }[]
+  uploads: readonly { jobsiteId: string | null; status: string; active?: boolean }[]
   now: number
   drive: {
     readJobFolder(folderId: string): Promise<FolderRead>

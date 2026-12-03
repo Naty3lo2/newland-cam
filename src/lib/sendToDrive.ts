@@ -3,6 +3,7 @@ import type { Jobsite, UploadMeta } from '../types'
 import { getOrCreateDeviceId, getSetting, knownHash, rememberHash, setSetting } from './db'
 import { DriveClient, destinationFolder } from './drive'
 import { cleanFolderName } from './normalize'
+import { throwIfAborted } from './uploadTransfer'
 
 /**
  * The marker is optional. A failure here must not change whether the file uploads.
@@ -37,7 +38,9 @@ export async function sendToDrive(
   jobsite: Jobsite,
   onProgress: (value: number) => void,
   onJobsiteFolder: (folderId: string, folderName: string) => Promise<void>,
+  signal?: AbortSignal,
 ): Promise<UploadResult> {
+  throwIfAborted(signal)
   const ready: UploadMeta = { ...item, tag: resolveTag(item.tag) }
   if (!ready.jobsiteId) throw new Error('Choose a jobsite before sending this.')
   const savedRoot = (await getSetting('driveRootId')) ?? null
@@ -61,6 +64,12 @@ export async function sendToDrive(
   } else if (brand.features.archiveHide) {
     await drive.stampJobFolderId(jobsiteFolderId, jobsite.id)
   }
+  throwIfAborted(signal)
+  const already = await drive.findUploadedUploadId(ready.id, jobsiteFolderId)
+  if (already) {
+    if (ready.kind === 'photo' && ready.jobsiteId) await rememberHash(ready.jobsiteId, ready.contentHash, already)
+    return { driveFileId: already, duplicate: true }
+  }
   if (ready.kind === 'photo') {
     const local = await knownHash(ready.jobsiteId, ready.contentHash)
     if (local) return { driveFileId: local.driveFileId ?? '', duplicate: true }
@@ -70,10 +79,13 @@ export async function sendToDrive(
       return { driveFileId: remote, duplicate: true }
     }
   }
+  throwIfAborted(signal)
   const parentId = await destinationFolder(drive, ready, jobsiteFolderId)
+  throwIfAborted(signal)
   const deviceId = await beginUploadMarker(drive, jobsiteFolderId)
   try {
-    const driveFileId = await drive.upload(ready, blob, parentId, jobsiteFolderId, onProgress)
+    throwIfAborted(signal)
+    const driveFileId = await drive.upload(ready, blob, parentId, jobsiteFolderId, onProgress, signal)
     if (ready.kind === 'photo') await rememberHash(ready.jobsiteId, ready.contentHash, driveFileId)
     return { driveFileId, duplicate: false }
   } finally {

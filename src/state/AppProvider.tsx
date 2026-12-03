@@ -31,8 +31,11 @@ import {
 import { remapJobsiteId, stableIdChanges } from '../lib/mergeJobsites'
 import { jobNamePool, findSimilarJob } from '../lib/jobName'
 import { cleanFolderName, normalizeName } from '../lib/normalize'
-import { classifyUploadError, DriveAuthError } from '../lib/queuePolicy'
+import { DriveAuthError } from '../lib/queuePolicy'
 import { sendToDrive } from '../lib/sendToDrive'
+import { savedOnPhoneMessage } from '../lib/format'
+import { resolveUploadLimits } from '../lib/uploadLimits'
+import { UploadQueueController } from '../lib/uploadQueue'
 import { connectionBanner } from '../lib/connection'
 import { allowedEmails, driveConfigured } from '../lib/env'
 import {
@@ -167,7 +170,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   )
   const syncRef = useRef<(token?: string) => Promise<void>>(async () => undefined)
   const driveRef = useRef<DriveClient | null>(null)
-  const pumping = useRef(false)
+  const queueRef = useRef<UploadQueueController | null>(null)
 
   function replaceUpload(item: UploadMeta): void {
     dispatch((current) => ({
@@ -252,131 +255,86 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function pump(): Promise<void> {
-    if (pumping.current) return
-    const session = loadSession()
-    if (!session || !navigator.onLine) return
-    if (stateRef.current.auth.status !== 'signed_in') return
-    pumping.current = true
-    if (!driveRef.current) driveRef.current = new DriveClient(session.accessToken)
-    const drive = driveRef.current
-    let restartPump = false
-    try {
-      for (;;) {
-        if (!loadSession() || !navigator.onLine) break
-        const all = await listUploads()
-        const now = Date.now()
-        const next = all
-          .filter(
-            (item) =>
-              item.status === 'queued' &&
-              item.jobsiteId &&
-              (item.retryAfter == null || item.retryAfter <= now),
-          )
-          .sort((a, b) => a.createdAt - b.createdAt)[0]
-        if (!next) break
-        const claimed: UploadMeta = {
-          ...next,
-          tag: resolveTag(next.tag),
-          status: 'uploading',
-          progress: 0.02,
-          error: null,
-        }
-        await putUpload(claimed)
-        replaceUpload(claimed)
-        const blob = await getBlob(claimed.id)
-        const jobsite = (await listJobsites()).find((item) => item.id === claimed.jobsiteId)
-        if (!blob || !jobsite || !claimed.jobsiteId) {
-          const failed: UploadMeta = {
-            ...claimed,
-            status: 'failed',
-            progress: 0,
-            error: !blob
-              ? 'The file is missing on this phone. Take or dump it again.'
-              : 'That jobsite is no longer on this phone.',
-          }
-          await putUpload(failed)
-          replaceUpload(failed)
-          continue
-        }
-        try {
-          let lastProgress = 0
-          const result = await sendToDrive(
-            drive,
-            claimed,
-            blob,
-            jobsite,
-            (value) => {
-              const tick = Date.now()
-              if (value < 1 && tick - lastProgress < 250) return
-              lastProgress = tick
-              const progressing = { ...claimed, progress: value }
-              void putUpload(progressing)
-              replaceUpload(progressing)
-            },
-            async (folderId, folderName) => {
-              const updated: Jobsite = { ...jobsite, driveFolderId: folderId, driveFolderName: folderName }
-              await putJobsite(updated)
-              dispatch((current) => ({
-                jobsites: current.jobsites.map((item) => (item.id === updated.id ? updated : item)),
-              }))
-            },
-          )
-          if (drive.warning.current) dispatch({ driveWarning: drive.warning.current })
-          const keepText = claimed.kind === 'note' && claimed.mimeType.startsWith('text/')
-          const settled: UploadMeta = {
-            ...claimed,
-            status: result.duplicate ? 'duplicate' : 'done',
-            progress: 1,
-            driveFileId: result.driveFileId || null,
-            error: null,
-            keepBlob: keepText,
-          }
-          if (!keepText) await deleteBlob(claimed.id)
-          await putUpload(settled)
-          replaceUpload(settled)
-        } catch (error) {
-          const decision = classifyUploadError(error, claimed.attempts + 1, Date.now())
-          const updated: UploadMeta = {
-            ...claimed,
-            status: decision.status,
-            attempts: decision.attempts,
-            retryAfter: decision.retryAfter,
-            error: decision.error,
-            progress: 0,
-          }
-          await putUpload(updated)
-          replaceUpload(updated)
-          if (decision.authExpired) {
-            driveRef.current = null
-            const outcome = await renewRef.current('unauthorized')
-            if (outcome === 'renewed') restartPump = true
-          }
-          if (decision.retryAfter != null) {
-            const wait = Math.max(500, decision.retryAfter - Date.now())
-            window.setTimeout(() => void pumpRef.current(), wait)
-          }
-          if (decision.stop) break
-        }
-      }
-    } finally {
-      pumping.current = false
+  function queue(): UploadQueueController {
+    if (queueRef.current) return queueRef.current
+    const controller = new UploadQueueController({
+      listUploads,
+      putUpload,
+      getBlob,
+      deleteBlob,
+      deleteUpload,
+      listJobsites,
+      now: () => Date.now(),
+      limits: () => resolveUploadLimits(),
+      canSend: () => stateRef.current.auth.status === 'signed_in' && navigator.onLine && loadSession() != null,
+      send: async (item, blob, jobsite, onProgress, signal) => {
+        const session = loadSession()
+        if (!session) throw new DriveAuthError()
+        if (!driveRef.current) driveRef.current = new DriveClient(session.accessToken, resolveUploadLimits())
+        const drive = driveRef.current
+        const result = await sendToDrive(
+          drive,
+          item,
+          blob,
+          jobsite,
+          onProgress,
+          async (folderId, folderName) => {
+            const updated: Jobsite = { ...jobsite, driveFolderId: folderId, driveFolderName: folderName }
+            await putJobsite(updated)
+            dispatch((current) => ({
+              jobsites: current.jobsites.map((row) => (row.id === updated.id ? updated : row)),
+            }))
+          },
+          signal,
+        )
+        if (drive.warning.current) dispatch({ driveWarning: drive.warning.current })
+        return result
+      },
+      onUpdate: (item) => replaceUpload(item),
+      onRemoved: (id) => {
+        dispatch((current) => ({ uploads: current.uploads.filter((item) => item.id !== id) }))
+      },
+      onAuthExpired: async () => {
+        driveRef.current = null
+        const outcome = await renewRef.current('unauthorized')
+        return outcome === 'renewed'
+      },
+      scheduleRetry: (waitMs) => {
+        window.setTimeout(() => void queueRef.current?.pump(), waitMs)
+      },
+      confirmRemove: (item) => {
+        if (item.status === 'done' || item.status === 'duplicate') return true
+        return window.confirm('Remove this from the phone? This does not delete anything in Google Drive.')
+      },
+    })
+    queueRef.current = controller
+    return controller
+  }
+
+  async function blobsPresent(ids: readonly string[]): Promise<number> {
+    let count = 0
+    for (const id of ids) {
+      const blob = await getBlob(id)
+      if (blob && blob.size > 0) count += 1
     }
-    if (restartPump) void pumpRef.current()
+    return count
   }
 
   useLayoutEffect(() => {
     stateRef.current = state
     syncRef.current = syncFromDrive
-    pumpRef.current = pump
+    pumpRef.current = () => queue().pump()
     renewRef.current = attemptSilentRenew
   })
 
   useEffect(() => {
     let cancel = false
     void (async () => {
-      const [jobsites, uploads, savedNotes] = await Promise.all([listJobsites(), listUploads(), listSavedNotes()])
+      const [jobsites, , savedNotes] = await Promise.all([listJobsites(), listUploads(), listSavedNotes()])
       if (cancel) return
+      await queue().recover()
+      if (cancel) return
+      const uploads = await listUploads()
       const storedId = localStorage.getItem(LAST_KEY)
       const storedJob = storedId ? (jobsites.find((jobsite) => jobsite.id === storedId) ?? null) : null
       const active = storedJob && isActiveJob(storedJob, brand.features.archiveHide) ? storedJob.id : null
@@ -403,6 +361,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               auth: { status: 'signed_in', email: accepted.session.email, expiresAt: accepted.session.expiresAt },
               toast: `Connected as ${accepted.session.email}`,
             })
+            await queue().clearAuthHold()
             void syncRef.current(accepted.session.accessToken)
             void pumpRef.current()
           }
@@ -443,22 +402,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!session) return
     const wait = Math.max(0, session.expiresAt - 5 * 60_000 - Date.now())
     const timer = window.setTimeout(() => {
-      void renewRef.current('proactive').then((outcome) => {
-        if (outcome === 'renewed') void pumpRef.current()
+      void renewRef.current('proactive').then(async (outcome) => {
+        if (outcome === 'renewed') {
+          await queue().clearAuthHold()
+          await queue().pump()
+        }
       })
     }, wait)
     return () => window.clearTimeout(timer)
   }, [state.auth])
 
   useEffect(() => {
+    const resume = () => {
+      void (async () => {
+        await queue().recover()
+        const outcome = await renewRef.current('foreground')
+        if (outcome === 'renewed') {
+          await queue().clearAuthHold()
+          await queue().pump()
+        } else if (outcome === 'none' && loadSession()) {
+          await queue().pump()
+        }
+      })()
+    }
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return
-      void renewRef.current('foreground').then((outcome) => {
-        if (outcome === 'renewed' || (outcome === 'none' && loadSession())) void pumpRef.current()
-      })
+      resume()
     }
+    const onPageShow = () => resume()
     document.addEventListener('visibilitychange', onVisible)
-    return () => document.removeEventListener('visibilitychange', onVisible)
+    window.addEventListener('pageshow', onPageShow)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('pageshow', onPageShow)
+    }
   }, [])
 
   useEffect(() => {
@@ -496,7 +473,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onOnline = () => {
       dispatch({ online: true })
-      void pumpRef.current()
+      void queue().recover()
     }
     const onOffline = () => dispatch({ online: false })
     window.addEventListener('online', onOnline)
@@ -827,6 +804,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const urls = stateRef.current.previewUrls
     revokePreviews(urls)
     const connected = stateRef.current.auth.status === 'signed_in'
+    const verified = await blobsPresent(queued.map((item) => item.id))
+    const saved = savedOnPhoneMessage('photos', verified, queued.length)
     dispatch((snapshot) => ({
       uploads: snapshot.uploads.map((item) => queued.find((next) => next.id === item.id) ?? item),
       overlay: null,
@@ -836,7 +815,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       tab: 'uploads',
       toast: connected
         ? `Queued ${queued.length} for Google Drive.`
-        : `Saved ${queued.length} on this phone. Nothing is marked sent until Google Drive is connected.`,
+        : (saved ?? 'Could not confirm these photos are stored on this phone. Nothing was marked sent.'),
     }))
     void pumpRef.current()
   }
@@ -878,25 +857,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }
 
   async function retry(id: string): Promise<void> {
-    const item = stateRef.current.uploads.find((upload) => upload.id === id)
-    if (!item) return
-    const queued: UploadMeta = { ...item, status: 'queued', error: null, attempts: 0, retryAfter: null }
-    await putUpload(queued)
-    replaceUpload(queued)
-    void pumpRef.current()
+    await queue().retry(id)
   }
 
-  async function retryFailed(): Promise<void> {
-    const failed = stateRef.current.uploads.filter((item) => item.status === 'failed')
-    await Promise.all(
-      failed.map((item) => putUpload({ ...item, status: 'queued', error: null, attempts: 0, retryAfter: null })),
-    )
-    dispatch((snapshot) => ({
-      uploads: snapshot.uploads.map((item) =>
-        item.status === 'failed' ? { ...item, status: 'queued', error: null, attempts: 0, retryAfter: null } : item,
-      ),
-    }))
-    void pumpRef.current()
+  async function retryAll(): Promise<void> {
+    await queue().retryAll()
+  }
+
+  async function cancelUpload(id: string): Promise<void> {
+    await queue().cancel(id)
+  }
+
+  async function removeUpload(id: string): Promise<void> {
+    await queue().remove(id)
   }
 
   async function clearFinished(): Promise<void> {
@@ -992,13 +965,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const connected = stateRef.current.auth.status === 'signed_in'
     const audioNote = files.length > 0 ? ' Transcript and audio queued.' : ''
     const savedNotes = await listSavedNotes()
+    const verified = await blobsPresent(built.map((item) => item.meta.id))
+    const saved = savedOnPhoneMessage('note', verified, built.length, jobsite.name)
     dispatch((snapshot) => ({
       uploads: [...built.map((item) => item.meta), ...snapshot.uploads],
       savedNotes,
       overlay: null,
       toast: connected
         ? `Note queued for ${jobsite.name}.${audioNote}`
-        : `Note saved on this phone for ${jobsite.name}. It is not in Drive yet.`,
+        : (saved ?? 'Could not confirm the note is stored on this phone. It was not marked sent.'),
     }))
     void pumpRef.current()
     return true
@@ -1052,6 +1027,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       dispatch({
         auth: { status: 'signed_in', email: accepted.session.email, expiresAt: accepted.session.expiresAt },
       })
+      await queue().clearAuthHold()
       return 'renewed'
     }
     if (result.type === 'redirect') return 'redirecting'
@@ -1081,6 +1057,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         auth: { status: 'signed_in', email: accepted.session.email, expiresAt: accepted.session.expiresAt },
         toast: `Connected as ${accepted.session.email}`,
       })
+      await queue().clearAuthHold()
       void syncRef.current(accepted.session.accessToken)
       void pumpRef.current()
     } catch (error) {
@@ -1307,7 +1284,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           online: true,
           job,
           next,
-          uploads: current.uploads,
+          uploads: current.uploads.map((item) => ({
+            jobsiteId: item.jobsiteId,
+            status: item.status,
+            active: item.status === 'uploading' ? queue().isLive(item.id) : undefined,
+          })),
           now: Date.now(),
           drive,
         })
@@ -1398,7 +1379,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       discardDrafts,
       openDraftReview,
       retry,
-      retryFailed,
+      retryFailed: retryAll,
+      retryAll,
+      cancelUpload,
+      removeUpload,
       clearFinished,
       openVoice: () => {
         if (!stateRef.current.activeJobsiteId) {
