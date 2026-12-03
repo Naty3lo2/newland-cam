@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 4731 --strictPort",
     "build": "tsc -b && vite build",
+    "build:preview": "vite build --mode preview",
+    "check:bundle": "node scripts/check-production-bundle.mjs",
+    "check:workflows": "node scripts/check-workflows.mjs",
     "icons": "node --experimental-strip-types scripts/make-icons.mjs",
     "typecheck": "tsc -b",
     "lint": "oxlint",

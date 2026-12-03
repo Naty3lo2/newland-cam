@@ -254,6 +254,28 @@ describe('oauth', () => {
     expect(oauthRedirectUri('http://127.0.0.1:4731/')).toBe('http://localhost:4731/')
   })
 
+  it('keeps the production and localhost redirects byte-identical, including on a preview build', () => {
+    const cases: Array<[string, string]> = [
+      ['https://naty3lo2.github.io/newland-cam/', 'https://naty3lo2.github.io/newland-cam/'],
+      ['https://naty3lo2.github.io/newland-cam', 'https://naty3lo2.github.io/newland-cam/'],
+      ['https://naty3lo2.github.io/newland-cam/index.html', 'https://naty3lo2.github.io/newland-cam/'],
+      ['https://naty3lo2.github.io/newland-cam/#access_token=abc&state=s', 'https://naty3lo2.github.io/newland-cam/'],
+      ['http://localhost:4731/', 'http://localhost:4731/'],
+      ['http://127.0.0.1:4731/', 'http://localhost:4731/'],
+      ['http://127.0.0.1:4731/index.html?x=1#token', 'http://localhost:4731/'],
+    ]
+    for (const appEnv of [undefined, 'production', 'development', 'preview']) {
+      for (const [input, expected] of cases) {
+        expect(oauthRedirectUri(input, appEnv)).toBe(expected)
+      }
+    }
+    expect(oauthRedirectUri('https://cubd-cam-preview.pages.dev/queue?x=1#token', 'preview')).toBe(
+      'https://cubd-cam-preview.pages.dev/',
+    )
+    expect(oauthRedirectUri('https://other-preview.pages.dev/any', 'preview')).toBe('https://other-preview.pages.dev/')
+    expect(oauthRedirectUri('https://example.com/keep?a=1#b', 'production')).toBe('https://example.com/keep')
+  })
+
   it('treats a token as stale a minute early', () => {
     expect(isTokenFresh(1_000_060, 1_000_000)).toBe(false)
     expect(isTokenFresh(1_120_000, 1_000_000)).toBe(true)

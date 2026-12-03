@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import { brand } from '../config/brand'
+import { activeStorageKey } from '../config/environment'
 import type { Jobsite, SavedNote, UploadMeta, UploadStatus } from '../types'
 import { dedupKey } from './hash'
 import { parseVoiceChunkKey, type VoiceChunk, type VoiceDraftRecord } from './voiceSession'
@@ -44,8 +44,13 @@ interface NewlandDB extends DBSchema {
   }
 }
 
-const DB_NAME = brand.storageKey
+const DB_NAME = activeStorageKey()
 const DB_VERSION = 3
+
+/** IndexedDB name for this build. Preview uses a different name than production. */
+export function databaseName(): string {
+  return DB_NAME
+}
 export const SAVED_NOTES_PER_JOB = 50
 const VOICE_DRAFT_KEY = 'active'
 

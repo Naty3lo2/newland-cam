@@ -1,5 +1,7 @@
 import { brand } from '../config/brand'
+import { previewDriveBlockMessage } from '../config/environment'
 import { companyDriveRoot } from './env'
+import { consultUploadTransport } from './uploadTransport'
 import {
   DRIVE_APP_VERSION,
   DRIVE_CREATED_BY,
@@ -78,6 +80,8 @@ export class DriveClient {
   private readonly accessToken: string
 
   constructor(accessToken: string) {
+    const blocked = previewDriveBlockMessage()
+    if (blocked) throw new Error(blocked)
     this.accessToken = accessToken
   }
 
@@ -588,6 +592,16 @@ export class DriveClient {
     blob: Blob,
     onProgress: (value: number) => void,
   ): Promise<string> {
+    if (import.meta.env.VITE_APP_ENV === 'preview') {
+      const before = consultUploadTransport({ phase: 'before-send', total: blob.size })
+      if (before.action === 'hang') return new Promise(() => undefined)
+      if (before.action === 'stall') {
+        onProgress(0.02)
+        return new Promise(() => undefined)
+      }
+      if (before.action === 'unauthorized') throw new DriveAuthError()
+      if (before.action === 'offline') throw new NetworkError()
+    }
     const session = await this.request(
       `${UPLOAD}?uploadType=resumable&supportsAllDrives=true&fields=id`,
       {
@@ -618,8 +632,19 @@ export class DriveClient {
       xhr.setRequestHeader('Content-Type', blob.type || 'application/octet-stream')
       xhr.setRequestHeader('Content-Range', `bytes 0-${Math.max(0, blob.size - 1)}/${blob.size}`)
       xhr.setRequestHeader('Authorization', `Bearer ${this.accessToken}`)
+      let freeze = false
       xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total)
+        if (!event.lengthComputable || event.total <= 0) return
+        if (import.meta.env.VITE_APP_ENV === 'preview') {
+          const mid = consultUploadTransport({ phase: 'progress', loaded: event.loaded, total: event.total })
+          if (mid.action === 'stall') {
+            freeze = true
+            onProgress(0.02)
+            xhr.abort()
+            return
+          }
+        }
+        onProgress(event.loaded / event.total)
       }
       xhr.onload = () => {
         if (xhr.status === 401) {
@@ -633,6 +658,13 @@ export class DriveClient {
               reject(new DriveRequestError(xhr.status, 'Drive did not return a file id.'))
               return
             }
+            if (import.meta.env.VITE_APP_ENV === 'preview') {
+              const confirmed = consultUploadTransport({ phase: 'confirmed', fileId: body.id })
+              if (confirmed.action === 'drop-after-success') {
+                reject(new NetworkError('The connection dropped after Drive received the file.'))
+                return
+              }
+            }
             onProgress(1)
             resolve(body.id)
           } catch {
@@ -643,7 +675,10 @@ export class DriveClient {
         reject(new DriveRequestError(xhr.status, xhr.responseText))
       }
       xhr.onerror = () => reject(new NetworkError())
-      xhr.onabort = () => reject(new NetworkError())
+      xhr.onabort = () => {
+        if (freeze) return
+        reject(new NetworkError())
+      }
       xhr.send(blob)
     })
   }
@@ -660,8 +695,19 @@ export class DriveClient {
       xhr.open('POST', `${UPLOAD}?uploadType=multipart&supportsAllDrives=true&fields=id`)
       xhr.setRequestHeader('Authorization', `Bearer ${this.accessToken}`)
       xhr.setRequestHeader('Content-Type', `multipart/related; boundary=${boundary}`)
+      let freeze = false
       xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total)
+        if (!event.lengthComputable || event.total <= 0) return
+        if (import.meta.env.VITE_APP_ENV === 'preview') {
+          const mid = consultUploadTransport({ phase: 'progress', loaded: event.loaded, total: event.total })
+          if (mid.action === 'stall') {
+            freeze = true
+            onProgress(0.02)
+            xhr.abort()
+            return
+          }
+        }
+        onProgress(event.loaded / event.total)
       }
       xhr.onload = () => {
         if (xhr.status === 401) {
@@ -675,6 +721,13 @@ export class DriveClient {
               reject(new DriveRequestError(xhr.status, xhr.responseText))
               return
             }
+            if (import.meta.env.VITE_APP_ENV === 'preview') {
+              const confirmed = consultUploadTransport({ phase: 'confirmed', fileId: parsed.id })
+              if (confirmed.action === 'drop-after-success') {
+                reject(new NetworkError('The connection dropped after Drive received the file.'))
+                return
+              }
+            }
             onProgress(1)
             resolve(parsed.id)
           } catch {
@@ -685,6 +738,10 @@ export class DriveClient {
         reject(new DriveRequestError(xhr.status, xhr.responseText))
       }
       xhr.onerror = () => reject(new NetworkError())
+      xhr.onabort = () => {
+        if (freeze) return
+        reject(new NetworkError())
+      }
       xhr.send(body)
     })
   }

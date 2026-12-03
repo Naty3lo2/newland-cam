@@ -11,5 +11,6 @@ This includes people and AI assistants. Read this before you edit.
 - Do not commit secrets, real email addresses, or client data. Use `person@example.com` in examples. The allowlist belongs in the GitHub variable `VITE_ALLOWED_EMAILS`.
 - Newland General Construction is the first company. The product name is CUB³D Cam. Do not fork the repo for a new company. Change `src/config/brand.ts`.
 - Job-site behavior needs Ryan's sign-off before merge. Nataly is the one who merges.
+- The preview site is Cloudflare Pages, not a second GitHub Pages site. Do not point it at the production Google client, the production allowlist, or the production Drive folder. `.github/workflows/preview.yml` deploys that preview. It must not publish GitHub Pages.
 
 The workflow is in `docs/CONTRIBUTING.md`. The map of the docs is in `README.md`.

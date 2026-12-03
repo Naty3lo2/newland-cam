@@ -15,6 +15,34 @@ CUB³D Cam is a website that runs on the phone. There is no server and no client
 
 The live site is GitHub Pages, under `/newland-cam/`. Local development stays at http://127.0.0.1:4731/ and does not use that subpath. Node 22 is what the deploy workflow uses.
 
+## Environments
+
+There are three ways to run the same code.
+
+| | Live site | Preview | Local dev |
+| --- | --- | --- | --- |
+| Host | GitHub Pages | Cloudflare Pages | your computer |
+| Address | https://naty3lo2.github.io/newland-cam/ | `https://<project>.pages.dev/` | http://127.0.0.1:4731/ |
+| Build | `npm run build` | `npm run build:preview` | `npm run dev` |
+| Base path | `/newland-cam/` | `/` | `/` |
+| Allowlist | `VITE_ALLOWED_EMAILS` | `VITE_PREVIEW_ALLOWED_EMAILS` | `.env.local` |
+| Drive folder | `driveRootFolder` in `brand.ts` | `CUB³D Cam PREVIEW — TEST ONLY`, unless overridden | the same as the build you are running |
+| Google project | the production project | a separate preview project | whichever client id is in `.env.local` |
+
+`<project>` is the GitHub variable `CLOUDFLARE_PROJECT_NAME`. The intended value is `cubd-cam-preview`.
+
+GitHub Pages was not used for the preview because every Pages site on this account shares the origin `naty3lo2.github.io`. The preview would have shared storage and the service worker with the live app.
+
+The preview URL does not change per pull request. Deploy preview publishes with `--branch main` on that Pages project, which keeps the one address Google already trusts. A per-branch Cloudflare alias is a different host. Sign-in is not set up for it.
+
+`src/config/environment.ts` reads `VITE_APP_ENV`. Only `preview` switches the app name, the storage key, the Drive folder, and the allowlist. Any other value, including a missing one, keeps production behavior. The production build does not load `.env.preview`.
+
+A preview build shows `PREVIEW — TEST ONLY` at the top and names itself from `VITE_PREVIEW_APP_NAME` (default `CUB³D Cam Preview`). Those strings are not in the production screen. The production manifest id, cache name, and icons stay as they were.
+
+If the preview folder name matches production, the storage key matches production, or the preview allowlist is empty, the preview build refuses every Drive call and says why.
+
+Another company keeps this repo. They change `src/config/brand.ts` for the live app, and they set their own preview variables and their own Cloudflare project. The names are not hardcoded in the workflow.
+
 `public/robots.txt` asks search engines not to index the site. The repository itself is public. See [SECURITY.md](SECURITY.md).
 
 ## Folder map
@@ -31,7 +59,9 @@ The live site is GitHub Pages, under `/newland-cam/`. Local development stays at
 - `public/` — icons, the company logo, and `robots.txt`.
 - `scripts/make-icons.mjs` — rebuilds the Home Screen icons from `appIcon` in `brand.ts`.
 - `scripts/generate-assets.py` — rebuilds the tiny photo fixtures used by tests.
-- `.github/workflows/deploy.yml` — tests, builds, and publishes when `main` changes.
+- `.github/workflows/deploy.yml` — tests, builds, and publishes the live site when `main` changes.
+- `.github/workflows/preview.yml` — manual preview deploy to Cloudflare Pages. It does not publish GitHub Pages.
+- `.github/workflows/ci.yml` — tests and both builds on a pull request. It has no secrets.
 
 ## From the phone to Drive
 
