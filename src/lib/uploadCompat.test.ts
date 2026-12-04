@@ -12,10 +12,55 @@ import type { UploadMeta } from '../types'
  * not check field names. This test checks the two facts a revert depends on:
  * the database upgrade is still the one from cdcc75d, and a record this build
  * writes can be read by walking only the fields that build knew.
+ *
+ * CI checks out the pull request with depth 1, so `git show cdcc75d` is not
+ * available there. The upgrade text and the field list below are that commit.
+ * A full checkout still compares them to git.
  */
 
 const OLD = 'cdcc75d'
 const here = dirname(fileURLToPath(import.meta.url))
+
+/** Upgrade callback from cdcc75d, whitespace-normalized the same way as `upgradeBody`. */
+const OLD_UPGRADE = `upgrade(db) { if (!db.objectStoreNames.contains('jobsites')) db.createObjectStore('jobsites', { keyPath: 'id' }) if (!db.objectStoreNames.contains('uploads')) { const uploads = db.createObjectStore('uploads', { keyPath: 'id' }) uploads.createIndex('by-status', 'status') uploads.createIndex('by-hash', 'contentHash') } if (!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs') if (!db.objectStoreNames.contains('hashes')) db.createObjectStore('hashes') if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings') if (!db.objectStoreNames.contains('voiceDrafts')) db.createObjectStore('voiceDrafts') if (!db.objectStoreNames.contains('voiceChunks')) db.createObjectStore('voiceChunks') if (!db.objectStoreNames.contains('savedNotes')) { const notes = db.createObjectStore('savedNotes', { keyPath: 'id' }) notes.createIndex('by-jobsite', 'jobsiteId') } }, }) }`.replace(/\s+/g, ' ').trim()
+
+const OLD_UPLOAD_FIELDS = [
+  'id',
+  'kind',
+  'ingestMode',
+  'status',
+  'filename',
+  'mimeType',
+  'contentHash',
+  'capturedAtLocal',
+  'capturedAtIso',
+  'latitude',
+  'longitude',
+  'gpsSource',
+  'suggestionSource',
+  'distanceMeters',
+  'hint',
+  'jobsiteId',
+  'jobsiteName',
+  'tag',
+  'byteSize',
+  'progress',
+  'error',
+  'driveFileId',
+  'attempts',
+  'retryAfter',
+  'createdAt',
+  'batchId',
+  'keepBlob',
+] as const
+
+function previousFile(path: string): string | null {
+  try {
+    return execSync(`git show ${OLD}:${path}`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch {
+    return null
+  }
+}
 
 function upgradeBody(source: string): string {
   const start = source.indexOf('upgrade(db)')
@@ -39,48 +84,23 @@ function readLikePreviousBuild(row: Record<string, unknown>, fields: readonly st
 describe('previous build can still read this queue', () => {
   it('keeps IndexedDB at version 3 with the same upgrade as cdcc75d', () => {
     const current = readFileSync(join(here, 'db.ts'), 'utf8')
-    const previous = execSync(`git show ${OLD}:src/lib/db.ts`, { encoding: 'utf8' })
     const environment = readFileSync(join(here, '../config/environment.ts'), 'utf8')
+    const previous = previousFile('src/lib/db.ts')
     expect(current).toContain('const DB_VERSION = 3')
-    expect(previous).toContain('const DB_VERSION = 3')
     expect(current).not.toMatch(/DB_VERSION = [4-9]/)
-    expect(upgradeBody(current)).toBe(upgradeBody(previous))
+    expect(upgradeBody(current)).toBe(OLD_UPGRADE)
+    if (previous) {
+      expect(previous).toContain('const DB_VERSION = 3')
+      expect(upgradeBody(previous)).toBe(OLD_UPGRADE)
+    }
     expect(current).toContain('const DB_NAME = activeStorageKey()')
     expect(environment).toContain("if (import.meta.env.VITE_APP_ENV !== 'preview') return brand.storageKey")
   })
 
   it('lets the previous field list read a row this build stored', () => {
-    const previousTypes = execSync(`git show ${OLD}:src/types.ts`, { encoding: 'utf8' })
-    const fields = uploadFields(previousTypes)
-    expect(fields).toEqual([
-      'id',
-      'kind',
-      'ingestMode',
-      'status',
-      'filename',
-      'mimeType',
-      'contentHash',
-      'capturedAtLocal',
-      'capturedAtIso',
-      'latitude',
-      'longitude',
-      'gpsSource',
-      'suggestionSource',
-      'distanceMeters',
-      'hint',
-      'jobsiteId',
-      'jobsiteName',
-      'tag',
-      'byteSize',
-      'progress',
-      'error',
-      'driveFileId',
-      'attempts',
-      'retryAfter',
-      'createdAt',
-      'batchId',
-      'keepBlob',
-    ])
+    const previousTypes = previousFile('src/types.ts')
+    const fields = previousTypes ? uploadFields(previousTypes) : [...OLD_UPLOAD_FIELDS]
+    expect(fields).toEqual([...OLD_UPLOAD_FIELDS])
 
     const fresh: UploadMeta = {
       id: 'photo-new',

@@ -44,7 +44,7 @@ A percent has to mean bytes that moved. A hung request has to end, or one photo 
 
 ## Check against the previous build
 
-The database version is still 3. The upgrade function is the same as commit `cdcc75d`. Production still opens the database named by `brand.storageKey`. A preview build uses a different name, so it does not open the live queue. This environment’s Node 22 has no IndexedDB, and the test browser stand-in does not either. The compatibility test stores a new row with `structuredClone`, which is what IndexedDB does with a record, and reads it back using only the fields `cdcc75d` knew. Those fields round-trip. An old `uploading` row at 2% is recovered to `queued` and the bytes stay with it.
+The database version is still 3. The upgrade function is the same as commit `cdcc75d`. Production still opens the database named by `brand.storageKey`. A preview build uses a different name, so it does not open the live queue. This environment’s Node 22 has no IndexedDB, and the test browser stand-in does not either. The compatibility test stores a new row with `structuredClone`, which is what IndexedDB does with a record, and reads it back using only the fields `cdcc75d` knew. Pull request CI checks out one commit, so the test keeps a copy of that upgrade instead of asking git for `cdcc75d`. Those fields round-trip. An old `uploading` row at 2% is recovered to `queued` and the bytes stay with it.
 
 A `cancelled` row is still readable. The previous app does not send that status on its own. It only sends `queued`. The photo stays on the phone. Queued, failed, and finished rows are the same shape as before.
 
