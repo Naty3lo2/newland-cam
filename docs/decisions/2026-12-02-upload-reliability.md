@@ -26,13 +26,25 @@ IndexedDB stays at version 3. The upgrade function is the same as commit `cdcc75
 
 The delete safeguard is unchanged. `trashFile` still refuses folders, unstamped files, and failed reads, and it only moves a file to trash. Folder structure is unchanged.
 
+## Preview test tools
+
+The preview site can pretend the next send fails. The send path calls `consultUploadTransport` in `src/lib/uploadTransfer.ts`, and only when `VITE_APP_ENV` is `preview`. It does not import `src/lib/faultInjection.ts`.
+
+- Never answer: the request does not start. The attempt cap ends it, and the photo goes back to Retrying. The file stays on the phone.
+- Stall after about 2%: bytes are reported, then the stall timer ends the attempt. With Shortened limits checked, that wait is 2 seconds, the whole attempt is 6 seconds, and one Drive request is 2 seconds. The live app stays at 45 seconds, 5 minutes, and 45 seconds.
+- Expired sign-in: sending stops and the line is Google Drive reconnection required.
+- Offline: the photo stays queued and retries.
+- Drive gets the file, then the connection drops: the next try finds the file id and does not upload it again.
+
+Production builds keep the long timers. The short timers apply only in a preview build, and only while that checkbox is on.
+
 ## Why
 
 A percent has to mean bytes that moved. A hung request has to end, or one photo blocks the phone all day. The bytes have to stay on the phone until Drive has the file, including when the phone sleeps or the confirmation never arrives. The id on the Drive file is how the next try knows the first one landed.
 
 ## Check against the previous build
 
-`src/lib/db.ts` is unchanged from `cdcc75d`, including `DB_VERSION = 3` and the upgrade function. This environment’s Node 22 has no IndexedDB, and the test browser stand-in does not either. The compatibility test stores a new row with `structuredClone`, which is what IndexedDB does with a record, and reads it back using only the fields `cdcc75d` knew. Those fields round-trip. An old `uploading` row at 2% is recovered to `queued` and the bytes stay with it.
+The database version is still 3. The upgrade function is the same as commit `cdcc75d`. Production still opens the database named by `brand.storageKey`. A preview build uses a different name, so it does not open the live queue. This environment’s Node 22 has no IndexedDB, and the test browser stand-in does not either. The compatibility test stores a new row with `structuredClone`, which is what IndexedDB does with a record, and reads it back using only the fields `cdcc75d` knew. Those fields round-trip. An old `uploading` row at 2% is recovered to `queued` and the bytes stay with it.
 
 A `cancelled` row is still readable. The previous app does not send that status on its own. It only sends `queued`. The photo stays on the phone. Queued, failed, and finished rows are the same shape as before.
 

@@ -1,12 +1,15 @@
 import { brand } from '../config/brand'
+import { activeStorageKey, previewDriveBlockMessage } from '../config/environment'
 import { allowedEmails, companyDriveRoot, driveConfigured, googleClientId } from './env'
 import { fetchGoogleEmail, revokeToken } from './googleAccount'
 import { buildAuthRedirectUrl, hasDriveScope, isTokenFresh, oauthRedirectUri, parseOAuthHash, randomState } from './oauth'
 
-const STATE_KEY = `${brand.storageKey}.oauth-state`
-const SESSION_KEY = `${brand.storageKey}.session`
-const EMAIL_KEY = `${brand.storageKey}.session.email`
-const EXPIRED_KEY = `${brand.storageKey}.session.expired`
+const storageKey = activeStorageKey()
+const STATE_KEY = `${storageKey}.oauth-state`
+const SESSION_KEY = `${storageKey}.session`
+const EMAIL_KEY = `${storageKey}.session.email`
+const EXPIRED_KEY = `${storageKey}.session.expired`
+const SILENT_REDIRECT_KEY = `${storageKey}.silent-redirect-at`
 
 export type StoredSession = {
   accessToken: string
@@ -172,6 +175,7 @@ export function startRedirectSignIn(options?: {
   prompt?: 'select_account' | 'consent' | null
   loginHint?: string | null
 }): void {
+  if (previewDriveBlockMessage()) return
   const state = randomState()
   sessionStorage.setItem(STATE_KEY, state)
   const url = buildAuthRedirectUrl({
@@ -185,8 +189,6 @@ export function startRedirectSignIn(options?: {
   if (options?.prompt === null) sessionStorage.setItem(SILENT_REDIRECT_KEY, String(Date.now()))
   window.location.assign(url)
 }
-
-const SILENT_REDIRECT_KEY = `${brand.storageKey}.silent-redirect-at`
 
 export function silentRedirectAttemptedAt(): number | null {
   const raw = sessionStorage.getItem(SILENT_REDIRECT_KEY)
@@ -219,6 +221,8 @@ export async function requestGoogleToken(
   | { type: 'redirect' }
   | { type: 'silent-failed' }
 > {
+  const blocked = previewDriveBlockMessage()
+  if (blocked) throw new Error(blocked)
   if (!driveConfigured()) throw new Error('Google Drive is not configured.')
   if (allowedEmails().length === 0) throw new Error('No allowed emails are configured.')
   const silent = prompt === ''
@@ -304,6 +308,11 @@ export async function acceptAccessToken(
   expiresIn: number,
   scope: string,
 ): Promise<{ ok: true; session: StoredSession } | { ok: false; reason: 'scope' | 'denied'; email?: string }> {
+  const blocked = previewDriveBlockMessage()
+  if (blocked) {
+    revokeToken(accessToken)
+    throw new Error(blocked)
+  }
   if (!hasDriveScope(scope)) {
     revokeToken(accessToken)
     return { ok: false, reason: 'scope' }

@@ -1,4 +1,5 @@
 import { brand } from '../config/brand'
+import { previewDriveBlockMessage } from '../config/environment'
 import { companyDriveRoot } from './env'
 import {
   DRIVE_APP_VERSION,
@@ -81,6 +82,8 @@ export class DriveClient {
   private readonly limits: UploadLimits
 
   constructor(accessToken: string, limits?: Partial<UploadLimits>) {
+    const blocked = previewDriveBlockMessage()
+    if (blocked) throw new Error(blocked)
     this.accessToken = accessToken
     this.limits = resolveUploadLimits(limits)
   }

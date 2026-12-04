@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ComponentType } from 'react'
 import { Image, Mic, RotateCcw } from 'lucide-react'
 import { resolveTag } from '../config/brand'
 import { getBlob } from '../lib/db'
@@ -103,8 +103,25 @@ export function UploadsScreen() {
           )}
         </>
       )}
+      <PreviewToolsSlot />
     </div>
   )
+}
+
+function PreviewToolsSlot() {
+  const [Panel, setPanel] = useState<ComponentType | null>(null)
+  useEffect(() => {
+    if (import.meta.env.VITE_APP_ENV !== 'preview') return
+    let cancelled = false
+    void import('./PreviewTestTools').then((mod) => {
+      if (!cancelled) setPanel(() => mod.PreviewTestTools)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  if (import.meta.env.VITE_APP_ENV !== 'preview' || !Panel) return null
+  return <Panel />
 }
 
 function UploadRow({

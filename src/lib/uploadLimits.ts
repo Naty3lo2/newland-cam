@@ -1,4 +1,5 @@
 import { brand } from '../config/brand'
+import { SHORTENED_UPLOAD_LIMITS, shortenedUploadLimits } from './uploadTransport'
 
 /**
  * How long one upload attempt may sit still.
@@ -29,12 +30,23 @@ function positive(value: number | undefined, fallback: number): number {
   return fallback
 }
 
-/** Brand values win. A caller can override a single attempt, which tests do. */
+/**
+ * An explicit override wins. In a preview build, the Test tools checkbox
+ * selects the short timers when a field is not overridden. Production always
+ * uses the brand defaults: 45 seconds, 5 minutes, and 45 seconds.
+ */
 export function resolveUploadLimits(override?: Partial<UploadLimits> | null): UploadLimits {
   const configured = brand.upload
+  const base: UploadLimits = shortenedUploadLimits()
+    ? { ...SHORTENED_UPLOAD_LIMITS }
+    : {
+        stallMs: positive(configured?.stallMs, DEFAULT_STALL_MS),
+        attemptMs: positive(configured?.attemptMs, DEFAULT_ATTEMPT_MS),
+        requestMs: positive(configured?.requestMs, DEFAULT_REQUEST_MS),
+      }
   return {
-    stallMs: positive(override?.stallMs, positive(configured?.stallMs, DEFAULT_STALL_MS)),
-    attemptMs: positive(override?.attemptMs, positive(configured?.attemptMs, DEFAULT_ATTEMPT_MS)),
-    requestMs: positive(override?.requestMs, positive(configured?.requestMs, DEFAULT_REQUEST_MS)),
+    stallMs: positive(override?.stallMs, base.stallMs),
+    attemptMs: positive(override?.attemptMs, base.attemptMs),
+    requestMs: positive(override?.requestMs, base.requestMs),
   }
 }

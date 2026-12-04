@@ -1,5 +1,6 @@
-import { CancelledError, NetworkError, StalledError } from './queuePolicy'
+import { CancelledError, DriveAuthError, NetworkError, StalledError } from './queuePolicy'
 import type { UploadLimits } from './uploadLimits'
+import { consultUploadTransport } from './uploadTransport'
 
 export const ABORT_STALL = 'stall'
 export const ABORT_ATTEMPT = 'attempt'
@@ -30,6 +31,44 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError'
 }
 
+function requestBodySize(body: BodyInit | null | undefined): number {
+  if (body == null) return 0
+  if (typeof body === 'string') return body.length
+  if (body instanceof Blob) return body.size
+  if (body instanceof ArrayBuffer) return body.byteLength
+  if (ArrayBuffer.isView(body)) return body.byteLength
+  return 0
+}
+
+/**
+ * Preview Test tools. Production builds skip this: the env check is false and
+ * the branch is dropped. `stall` does not stop the request here, so the file
+ * upload can report progress and then sit until the stall timer.
+ */
+function applyBeforeSend(total: number): 'hang' | 'go' | Error {
+  if (import.meta.env.VITE_APP_ENV !== 'preview') return 'go'
+  const before = consultUploadTransport({ phase: 'before-send', total })
+  if (before.action === 'hang') return 'hang'
+  if (before.action === 'unauthorized') return new DriveAuthError()
+  if (before.action === 'offline') return new NetworkError()
+  return 'go'
+}
+
+function dropAfterConfirmed(responseText: string): NetworkError | null {
+  if (import.meta.env.VITE_APP_ENV !== 'preview') return null
+  let fileId = ''
+  try {
+    const body = JSON.parse(responseText) as { id?: string }
+    fileId = body.id ?? ''
+  } catch {
+    return null
+  }
+  if (!fileId) return null
+  const confirmed = consultUploadTransport({ phase: 'confirmed', fileId })
+  if (confirmed.action !== 'drop-after-success') return null
+  return new NetworkError('The connection dropped after Drive received the file.')
+}
+
 /**
  * One Drive `fetch`. The timer always settles the promise, even when `fetch`
  * ignores the abort signal. A cancel signal wins over the timeout.
@@ -40,6 +79,9 @@ export async function fetchWithTimeout(
   timeoutMs: number,
   onStall: () => StalledError,
 ): Promise<Response> {
+  const beforeSend = applyBeforeSend(requestBodySize(init.body))
+  if (beforeSend === 'hang') return new Promise(() => undefined)
+  if (beforeSend instanceof Error) throw beforeSend
   const timeout = new AbortController()
   const cancel = init.signal
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -105,10 +147,14 @@ export function sendBlobXhr(input: {
   signal?: AbortSignal
   onProgress: (value: number) => void
 }): Promise<{ status: number; responseText: string }> {
+  const beforeSend = applyBeforeSend(input.body.size)
+  if (beforeSend === 'hang') return new Promise(() => undefined)
+  if (beforeSend instanceof Error) return Promise.reject(beforeSend)
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     let settled = false
     let lastLoaded = 0
+    let freeze = false
     let stallTimer: ReturnType<typeof setTimeout> | undefined
     let attemptTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -162,12 +208,32 @@ export function sendBlobXhr(input: {
       if (!event.lengthComputable || event.total <= 0) return
       if (event.loaded <= lastLoaded) return
       lastLoaded = event.loaded
+      if (import.meta.env.VITE_APP_ENV === 'preview') {
+        const mid = consultUploadTransport({ phase: 'progress', loaded: event.loaded, total: event.total })
+        if (mid.action === 'stall') {
+          freeze = true
+          if (event.loaded > 0) input.onProgress(event.loaded / event.total)
+          abortXhr()
+          return
+        }
+      }
       armStall()
       if (event.loaded > 0) input.onProgress(event.loaded / event.total)
     }
-    xhr.onload = () => finish(() => resolve({ status: xhr.status, responseText: xhr.responseText ?? '' }))
+    xhr.onload = () =>
+      finish(() => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const dropped = dropAfterConfirmed(xhr.responseText ?? '')
+          if (dropped) {
+            reject(dropped)
+            return
+          }
+        }
+        resolve({ status: xhr.status, responseText: xhr.responseText ?? '' })
+      })
     xhr.onerror = () => fail(new NetworkError())
     xhr.onabort = () => {
+      if (freeze) return
       if (input.signal?.aborted) fail(errorForAbort(input.signal))
       else fail(new StalledError('The upload stalled. No new data was sent. The photo stays on this phone.'))
     }

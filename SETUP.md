@@ -177,6 +177,8 @@ The iPhone redirect flow sends that redirect URI exactly. The desktop popup is c
 
 `npm run dev` still serves http://localhost:4731/ at the site root and does not load `.env.production`. Copy the public client ID into `.env.local`, and put `VITE_ALLOWED_EMAILS` there too, when you want to sign in on your computer. Opening 127.0.0.1 still sends Google back to `http://localhost:4731/`.
 
+The preview site is not this deploy. It is a separate Cloudflare project and a separate Google project. See [Preview site](#preview-site).
+
 Serve the site over HTTPS. The phone will not offer install, camera, or location on a plain `http://` address other than localhost.
 
 ## 9. Add it to the iPhone Home Screen
@@ -219,6 +221,92 @@ Sign in from that Home Screen icon, not only from the Safari tab. iOS keeps the 
 - **Shared drives.** Listing and upload include shared-drive support. The signed-in account still needs permission to see the company folder and add files to it.
 - **Two company folders.** If Drive has two folders with the same company name, the app uses the one that already contains `Jobs` and says so on the Jobs tab. It does not create a third.
 - **Secure context.** Hashing and the camera need HTTPS or localhost. A random `http://192.168…` address will not do.
+
+## Preview site
+
+Use this when you want a phone build that is not the live site. Do these once. Later pull requests only run **Deploy preview**.
+
+The preview is not a second GitHub Pages site. Those sites share `naty3lo2.github.io` with production, so they would share the phone's saved queue and the service worker. The preview host is Cloudflare Pages. The URL stays the same for every pull request, so Google's redirect does not change each time. Per-branch Pages aliases are not used for sign-in.
+
+If the project name `cubd-cam-preview` is already taken, pick another lowercase name and use it everywhere this page says that name. The workflow reads `CLOUDFLARE_PROJECT_NAME`. It does not contain the name.
+
+### 1. Test Google account
+
+1. Open [https://accounts.google.com/signup](https://accounts.google.com/signup).
+2. Create an account that is only for this preview. Do not use Ryan's account or the account that owns the real company Drive.
+3. Keep the address out of the repository. It goes in a GitHub variable in step 4.
+
+### 2. Cloudflare Pages
+
+1. Sign up at [https://dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up).
+2. Open **Workers & Pages**. The label may be **Compute** or **Workers & Pages**.
+3. **Create** → **Pages** → **Direct Upload**. The last step may say **Upload assets** or **Direct Upload**.
+4. Project name: `cubd-cam-preview`.
+5. If Cloudflare asks for a first upload, any small file will do. The workflow replaces it.
+6. Create an API token. **My Profile** → **API Tokens** → **Create Token** → **Create Custom Token**. The profile control is the person icon, sometimes labeled **My Profile** or **API Tokens**.
+   - Permission: **Account** → **Cloudflare Pages** → **Edit**. Do not add other permissions.
+   - Account resources: the account that owns this project.
+   - Create the token and copy it once. It is the secret `CLOUDFLARE_API_TOKEN`. It does not go in the repo, in a log, or in the pull request.
+7. Copy the **Account ID**. On the Workers & Pages overview it is on the right. The label is **Account ID**. It is the variable `CLOUDFLARE_ACCOUNT_ID`.
+
+The site URL is `https://cubd-cam-preview.pages.dev/` after the first deploy. No path.
+
+### 3. A new Google Cloud project
+
+Do this in a new project. Do not edit the production project. The full click path is also in [docs/GOOGLE_CLOUD.md](docs/GOOGLE_CLOUD.md).
+
+1. Open [https://console.cloud.google.com/projectcreate](https://console.cloud.google.com/projectcreate). Name it **CUB3D Cam Preview**.
+2. Select that project in the top bar.
+3. Open [https://console.cloud.google.com/apis/library/drive.googleapis.com](https://console.cloud.google.com/apis/library/drive.googleapis.com) and click **Enable**.
+4. Set up the consent screen. Google may call this **Google Auth Platform** or **OAuth consent screen**.
+   - Audience: [https://console.cloud.google.com/auth/audience](https://console.cloud.google.com/auth/audience). **External**. **Testing**. Do not publish.
+   - App name **CUB³D Cam Preview**. Branding is [https://console.cloud.google.com/auth/branding](https://console.cloud.google.com/auth/branding). The field may be **App name**.
+   - Scopes, on [https://console.cloud.google.com/auth/scopes](https://console.cloud.google.com/auth/scopes): `https://www.googleapis.com/auth/drive` and `https://www.googleapis.com/auth/userinfo.email`. Same as production. The labels may describe full Drive access and the account email.
+   - Test users, on the Audience page: only the account from step 1.
+5. Create a Web client at [https://console.cloud.google.com/apis/credentials](https://console.cloud.google.com/apis/credentials) → **Create credentials** → **OAuth client ID**. A newer list is [https://console.cloud.google.com/auth/clients](https://console.cloud.google.com/auth/clients).
+   - Type: **Web application**. Name: **CUB³D Cam Preview**.
+   - Authorized JavaScript origins: `https://cubd-cam-preview.pages.dev` (no slash).
+   - Authorized redirect URIs: `https://cubd-cam-preview.pages.dev/` (with slash).
+   - No client secret. Do not download one.
+6. Copy the client id. It looks like `something.apps.googleusercontent.com`.
+
+### 4. GitHub preview environment
+
+Open [https://github.com/Naty3lo2/newland-cam/settings/environments](https://github.com/Naty3lo2/newland-cam/settings/environments).
+
+1. **New environment**. Name: `preview`.
+2. **Deployment branches**: only `main`. The label may be **Deployment branches and tags**.
+3. **Required reviewers**: the owner.
+4. **Add secret**: `CLOUDFLARE_API_TOKEN` = the token from step 2.
+5. **Add variables** (not secrets):
+   - `CLOUDFLARE_ACCOUNT_ID`
+   - `CLOUDFLARE_PROJECT_NAME` = `cubd-cam-preview`, or the other name you had to use
+   - `VITE_GOOGLE_CLIENT_ID` = the preview client id
+   - `VITE_PREVIEW_ALLOWED_EMAILS` = the test account only
+
+Optional variables, when a future company needs different names:
+
+- `VITE_PREVIEW_APP_NAME` (default `CUB³D Cam Preview`)
+- `VITE_PREVIEW_DRIVE_ROOT_NAME` (default `CUB³D Cam PREVIEW — TEST ONLY`)
+- `VITE_PREVIEW_STORAGE_KEY` (default the brand storage key plus `-preview`)
+
+### 5. Run it, then install it on the iPhone
+
+1. GitHub → **Actions** → **Deploy preview** → **Run workflow**.
+2. **Use workflow from**: `main`.
+3. **ref**: a branch name, or a pull request number.
+4. Approve when GitHub asks. It may ask for the build and again for the deploy.
+5. Open `https://cubd-cam-preview.pages.dev/` in Safari on the iPhone.
+6. **Share** → **Add to Home Screen**. The name should be **CUB³D Cam Preview**.
+7. Open that icon. The top bar says **PREVIEW — TEST ONLY**.
+8. Sign in as the test account. Google's unverified-app warning is expected while the preview project stays in Testing. Use **Advanced**, then continue.
+9. The first photo creates `CUB³D Cam PREVIEW — TEST ONLY` in that test account's Drive. It does not create a folder in the real company Drive.
+
+On Uploads, **Test tools** can seed a stuck test photo or make the next send fail. Set **Next send** back to **Normal** when you are done. Those tools are not in the live app.
+
+### Another company
+
+Repeat this section with that company's Cloudflare account, a new Google project, and their own variable values. Change `src/config/brand.ts` for their live app. Do not fork the repository. Do not put their email addresses in the repo.
 
 ## Rebrand for another CUB³D client
 

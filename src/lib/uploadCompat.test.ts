@@ -40,10 +40,13 @@ describe('previous build can still read this queue', () => {
   it('keeps IndexedDB at version 3 with the same upgrade as cdcc75d', () => {
     const current = readFileSync(join(here, 'db.ts'), 'utf8')
     const previous = execSync(`git show ${OLD}:src/lib/db.ts`, { encoding: 'utf8' })
+    const environment = readFileSync(join(here, '../config/environment.ts'), 'utf8')
     expect(current).toContain('const DB_VERSION = 3')
     expect(previous).toContain('const DB_VERSION = 3')
-    expect(current).toBe(previous)
+    expect(current).not.toMatch(/DB_VERSION = [4-9]/)
     expect(upgradeBody(current)).toBe(upgradeBody(previous))
+    expect(current).toContain('const DB_NAME = activeStorageKey()')
+    expect(environment).toContain("if (import.meta.env.VITE_APP_ENV !== 'preview') return brand.storageKey")
   })
 
   it('lets the previous field list read a row this build stored', () => {

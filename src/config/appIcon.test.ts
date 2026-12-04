@@ -291,4 +291,14 @@ describe('make-icons', () => {
     const maskBox = contentBox(mask, [0x0c, 0x10, 0x14])
     expect(maskBox.width).toBeLessThan(anyBox.width)
   }, 30000)
+
+  it('paints a PREVIEW ribbon without replacing the production icons', async () => {
+    const dir = runIcons(['--preview'])
+    const master = await raster(path.join(dir, 'icon-1024.png'))
+    expect(isColor(at(master, 4, 4), [0x11, 0x16, 0x1c])).toBe(true)
+    expect(isColor(at(master, 4, 1020), [0x9a, 0x34, 0x12])).toBe(true)
+    expect(readFileSync(path.join(dir, 'pwa-512.png')).equals(readFileSync(path.join(root, 'public', 'pwa-512.png')))).toBe(
+      false,
+    )
+  }, 30000)
 })

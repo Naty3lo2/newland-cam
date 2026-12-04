@@ -2,6 +2,8 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 import { brand } from './config/brand'
+import { activeAppName } from './config/environment'
+import { applyPreviewDocumentTitles } from './lib/previewChrome'
 import { captureRedirectResult } from './lib/auth'
 import './index.css'
 
@@ -24,6 +26,13 @@ document.body.style.background = colors.backgroundDeep
 document.body.style.color = colors.text
 
 captureRedirectResult()
+
+if (import.meta.env.VITE_APP_ENV === 'preview') {
+  applyPreviewDocumentTitles(document, activeAppName())
+  void import('./lib/faultInjection').then((mod) => {
+    mod.registerPreviewFaults()
+  })
+}
 
 if ('serviceWorker' in navigator) {
   let hadController = Boolean(navigator.serviceWorker.controller)
