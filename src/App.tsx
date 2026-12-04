@@ -1,5 +1,6 @@
 import { Component, useEffect, useRef, type ReactNode } from 'react'
 import { CaptureSession } from './components/CaptureSession'
+import { PreviewRibbon } from './components/PreviewRibbon'
 import { DumpReview } from './components/DumpReview'
 import { JobFolderSheet } from './components/JobFolderSheet'
 import { JobsiteForm } from './components/JobsiteForm'
@@ -39,6 +40,7 @@ function Shell() {
         className="relative mx-auto flex h-dvh w-full max-w-[480px] flex-col overflow-hidden bg-[var(--nc-bg)]"
         data-testid="app-frame"
       >
+        <PreviewRibbon />
         <MainStage />
         <TabBar />
         {api.reading && (

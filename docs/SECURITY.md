@@ -10,7 +10,23 @@ Use `person@example.com` when an example address is needed.
 
 The Google client ID in `.env.production` is public by design. A client secret is not. Do not download one.
 
-Sign-in addresses for the live site belong in the GitHub Actions variable `VITE_ALLOWED_EMAILS`. Google's test-user list belongs in the Google console. Local tries belong in `.env.local`, which git ignores.
+Sign-in addresses for the live site belong in the GitHub Actions variable `VITE_ALLOWED_EMAILS`. The preview allowlist belongs in the **preview environment** variable `VITE_PREVIEW_ALLOWED_EMAILS`, not in the repository variable and not in a commit. Google's test-user list belongs in the Google console. Local tries belong in `.env.local`, which git ignores.
+
+The Cloudflare API token belongs in the preview environment secret `CLOUDFLARE_API_TOKEN`. It is not a variable, not a log line, and not a pull request. The preview and CI workflows are checked so they do not echo secrets and cannot publish GitHub Pages.
+
+## Preview is a different site
+
+The live app and the preview must not share data. The layers are:
+
+1. A different origin. The live site is `naty3lo2.github.io`. The preview is a `pages.dev` host. `localStorage`, IndexedDB, and the service worker do not cross that line. A second GitHub Pages site would not do this, because every Pages site on the account shares one origin.
+2. A different storage key and database name, a different manifest id, and a different service-worker cache name, even on that other origin.
+3. A different Drive folder name. If the preview folder name matches the production folder, the preview build refuses Drive.
+4. A different Google Cloud project, a different OAuth client, and one test user who is not on the production client. The production project is not given the preview redirect.
+5. A preview allowlist that should contain only that test account. An empty preview allowlist refuses Drive.
+6. A bar that says `PREVIEW — TEST ONLY`, and an app name that says Preview, so a phone is not mistaken for the live app.
+7. Test tools that simulate a bad send exist only in the preview build. The production bundle is scanned for a marker string and the build fails if it is there.
+
+The honest limit: the app still asks for the full Drive scope. That scope can see the Drive of whoever signs in. The code cannot stop a person from typing the real company account into the preview if Google would allow it. Isolation depends on the preview Google project staying in Testing, on that project's test users being only the dedicated test account, and on the preview allowlist being only that same account. Do not add the real company accounts to the preview client or the preview allowlist. Do not sign the preview in with the account that holds the real jobs.
 
 ## Old addresses are still in history
 

@@ -14,6 +14,8 @@ The version in `package.json` is `1.0.0`. The build id the app can show is the s
 
 ### Added
 
+- A preview site, separate from the live GitHub Pages app. It is a Cloudflare Pages project whose name comes from `CLOUDFLARE_PROJECT_NAME` (intended name `cubd-cam-preview`, URL https://cubd-cam-preview.pages.dev/ if that name is free). The preview build uses its own app name (`CUB³D Cam Preview` unless `VITE_PREVIEW_APP_NAME` is set), its own storage key, its own Drive folder, its own allowlist, and a PREVIEW ribbon on the icon and at the top of the screen. It refuses Drive when that isolation is missing. Deploy it with the Actions workflow **Deploy preview**. That workflow cannot publish the live site. See [docs/decisions/2026-12-02-preview-environment.md](docs/decisions/2026-12-02-preview-environment.md).
+
 - A company header on Camera, Jobs, and Uploads. The photo, logo, name, and colors come from `src/config/brand.ts`. Newland uses the framing photo and the n mark. A company with no photo gets a plain bar. A company with no logo gets the name only. Screen titles stay under the header. Photos, Drive, and jobsite actions are unchanged.
 
 ### Fixed

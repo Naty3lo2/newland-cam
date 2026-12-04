@@ -15,7 +15,7 @@ export type GeoState =
   | { status: 'ready'; latitude: number; longitude: number; accuracy: number | null }
 
 export type AuthState =
-  | { status: 'unconfigured' | 'needs_allowlist' | 'signed_out' | 'signing_in' | 'expired' | 'missing_scope' }
+  | { status: 'unconfigured' | 'needs_allowlist' | 'preview_blocked' | 'signed_out' | 'signing_in' | 'expired' | 'missing_scope' }
   | { status: 'signed_in'; email: string; expiresAt: number }
   | { status: 'denied'; email: string }
 

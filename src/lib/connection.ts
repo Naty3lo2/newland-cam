@@ -1,6 +1,7 @@
 export type AuthStatus =
   | 'unconfigured'
   | 'needs_allowlist'
+  | 'preview_blocked'
   | 'signed_out'
   | 'signing_in'
   | 'signed_in'
@@ -15,7 +16,7 @@ export type ConnectionBanner = {
   action: 'connect' | 'reconnect' | null
 }
 
-export function connectionBanner(status: AuthStatus): ConnectionBanner | null {
+export function connectionBanner(status: AuthStatus, detail?: string | null): ConnectionBanner | null {
   switch (status) {
     case 'signed_in':
       return null
@@ -38,6 +39,15 @@ export function connectionBanner(status: AuthStatus): ConnectionBanner | null {
         tone: 'warn',
         title: 'No Google accounts are allowed yet',
         body: 'Set VITE_ALLOWED_EMAILS to the people who may open Newland Cam, then rebuild.',
+        action: null,
+      }
+    case 'preview_blocked':
+      return {
+        tone: 'danger',
+        title: 'Preview will not use Google Drive',
+        body:
+          detail ||
+          'This preview build is not isolated from production. Photos stay on this phone. Nothing is sent.',
         action: null,
       }
     case 'signed_out':

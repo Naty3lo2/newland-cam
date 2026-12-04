@@ -9,13 +9,17 @@ export const LOCAL_REDIRECT_URI = 'http://localhost:4731/'
 /**
  * Google compares this string to Authorized redirect URIs.
  * Pages always returns the subpath with a trailing slash, even from index.html or a missing slash.
+ * The preview build returns this page's origin plus a slash, so the Cloudflare
+ * project name can change without editing this function.
+ * Production and localhost are checked first and stay character-for-character the same.
  */
-export function oauthRedirectUri(href: string): string {
+export function oauthRedirectUri(href: string, appEnv: string | undefined = import.meta.env.VITE_APP_ENV): string {
   const url = new URL(href)
   if (url.hostname === 'naty3lo2.github.io') return GITHUB_PAGES_REDIRECT_URI
   if ((url.hostname === 'localhost' || url.hostname === '127.0.0.1') && url.port === '4731') {
     return LOCAL_REDIRECT_URI
   }
+  if (appEnv === 'preview') return `${url.origin}/`
   url.hash = ''
   url.search = ''
   return url.toString()

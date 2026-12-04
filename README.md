@@ -43,3 +43,5 @@ npm run build
 ## Deploy
 
 Do not push to `main` yourself. Open a pull request. Nataly merges, and GitHub Pages publishes the site. The sign-in allowlist is the repository variable `VITE_ALLOWED_EMAILS`. Details are in [SETUP.md](SETUP.md) and [docs/GOOGLE_CLOUD.md](docs/GOOGLE_CLOUD.md).
+
+A preview for phone testing is a separate Cloudflare Pages site, not a second GitHub Pages site. The workflow is **Deploy preview**. Setup is in [SETUP.md](SETUP.md#preview-site).

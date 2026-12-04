@@ -6,7 +6,10 @@
  *
  *   npm run icons
  *   npm run icons -- --camera
+ *   npm run icons -- --preview --out preview-icons
  *   npm run icons -- --mocks /tmp/icon-mocks
+ *
+ * `--preview` paints a PREVIEW ribbon on the icons. It does not replace public/.
  *
  * iPhones keep the old Home Screen icon until it is deleted and added again in Safari.
  */
@@ -174,11 +177,24 @@ function faviconIco(png16, png32) {
   return Buffer.concat([header, entries, ...images.map((image) => image.png)])
 }
 
-export async function buildIcons({ plan, outDir, root }) {
+async function stampPreviewRibbon(png, size) {
+  const band = Math.max(8, Math.round(size * 0.22))
+  const font = Math.max(6, Math.round(band * 0.62))
+  const svg = Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}">
+      <rect x="0" y="${size - band}" width="${size}" height="${band}" fill="#9a3412"/>
+      <text x="${size / 2}" y="${size - band / 2}" text-anchor="middle" dominant-baseline="central"
+        fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="${font}" font-weight="700">PREVIEW</text>
+    </svg>`,
+  )
+  return sharp(png).composite([{ input: svg, top: 0, left: 0 }]).png().toBuffer()
+}
+
+export async function buildIcons({ plan, outDir, root, preview = false }) {
   await mkdir(outDir, { recursive: true })
   const pngs = new Map()
   for (const file of ICON_FILES) {
-    const png =
+    let png =
       plan.kind === 'logo'
         ? await renderLogo(
             resolveLogo(root, plan.logoPath),
@@ -192,6 +208,7 @@ export async function buildIcons({ plan, outDir, root }) {
             plan.backgroundColor,
             plan.strokeColor,
           )
+    if (preview) png = await stampPreviewRibbon(png, file.size)
     pngs.set(file.name, png)
     await writeFile(path.join(outDir, file.name), png)
   }
@@ -259,7 +276,8 @@ async function main() {
   const outDir = path.resolve(option('--out') ?? path.join(repoRoot, 'public'))
   const mocks = option('--mocks')
   const plan = planFromBrand(process.argv.includes('--camera'))
-  await buildIcons({ plan, outDir, root: repoRoot })
+  const preview = process.argv.includes('--preview')
+  await buildIcons({ plan, outDir, root: repoRoot, preview })
   if (mocks) await writeIosMocks(path.join(outDir, 'icon-1024.png'), path.resolve(mocks))
   if (plan.kind === 'logo') {
     console.log(`logo icon ${plan.logoPath} on ${plan.backgroundColor}`)

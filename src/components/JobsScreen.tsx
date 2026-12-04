@@ -138,7 +138,7 @@ export function JobsScreen() {
               </button>
             </div>
           </>
-        ) : auth.status === 'unconfigured' || auth.status === 'needs_allowlist' ? (
+        ) : auth.status === 'unconfigured' || auth.status === 'needs_allowlist' || auth.status === 'preview_blocked' ? (
           <p className="mt-2 text-[14px] leading-snug text-[var(--nc-muted)]">
             Google Drive is not set up on this copy of the app yet. Photos you queue stay on this phone.
           </p>

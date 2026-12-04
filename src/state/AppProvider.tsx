@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, type ReactNode } from 'react'
 import { brand, resolveTag, type Tag } from '../config/brand'
+import { activeStorageKey, previewDriveBlockMessage, previewDriveFailureDetail } from '../config/environment'
 import {
   deleteBlob,
   deleteJobsite,
@@ -67,9 +68,10 @@ import {
   type TabId,
 } from './useApp'
 
-const LAST_KEY = `${brand.storageKey}.lastJobsite`
-const SOURCE_KEY = `${brand.storageKey}.selectionSource`
-const INSTALL_KEY = `${brand.storageKey}.installDismissed`
+const storageKey = activeStorageKey()
+const LAST_KEY = `${storageKey}.lastJobsite`
+const SOURCE_KEY = `${storageKey}.selectionSource`
+const INSTALL_KEY = `${storageKey}.installDismissed`
 
 type State = {
   tab: TabId
@@ -107,7 +109,17 @@ function reduce(state: State, action: Action): State {
   return { ...state, ...patch }
 }
 
+function initialTab(): 'camera' | 'jobs' | 'uploads' {
+  if (import.meta.env.VITE_APP_ENV !== 'preview') return 'camera'
+  try {
+    return new URLSearchParams(window.location.search).get('previewTab') === 'uploads' ? 'uploads' : 'camera'
+  } catch {
+    return 'camera'
+  }
+}
+
 function initialAuth(): AuthState {
+  if (previewDriveBlockMessage()) return { status: 'preview_blocked' }
   if (!driveConfigured()) return { status: 'unconfigured' }
   if (allowedEmails().length === 0) return { status: 'needs_allowlist' }
   const session = loadSession()
@@ -132,7 +144,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const storedId = localStorage.getItem(LAST_KEY)
     const storedSource = localStorage.getItem(SOURCE_KEY) === 'gps' ? 'gps' : 'manual'
     return {
-      tab: 'camera',
+      tab: initialTab(),
       jobsites: [],
       uploads: [],
       savedNotes: [],
@@ -178,6 +190,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }
 
   async function syncFromDrive(token?: string): Promise<void> {
+    if (previewDriveBlockMessage()) return
     const access = token ?? loadSession()?.accessToken
     if (!access) return
     dispatch({ syncing: true })
@@ -254,6 +267,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   async function pump(): Promise<void> {
     if (pumping.current) return
+    if (previewDriveBlockMessage()) return
     const session = loadSession()
     if (!session || !navigator.onLine) return
     if (stateRef.current.auth.status !== 'signed_in') return
@@ -389,6 +403,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         selectionSource: active ? (localStorage.getItem(SOURCE_KEY) === 'gps' ? 'gps' : 'manual') : null,
         installHint: isIos() && !isStandalone() && localStorage.getItem(INSTALL_KEY) !== '1',
       })
+      if (import.meta.env.VITE_APP_ENV === 'preview') {
+        const url = new URL(window.location.href)
+        if (url.searchParams.has('previewTab')) {
+          url.searchParams.delete('previewTab')
+          const next = `${url.pathname}${url.search}${url.hash}`
+          window.history.replaceState(window.history.state, '', next)
+        }
+      }
+      if (previewDriveBlockMessage()) return
       const redirect = takeRedirectResult()
       if (redirect?.type === 'success') {
         try {
@@ -1337,7 +1360,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const matchedJobsite = state.jobsites.find((jobsite) => jobsite.id === state.activeJobsiteId) ?? null
   const activeJobsite = matchedJobsite && isActiveJob(matchedJobsite, brand.features.archiveHide) ? matchedJobsite : null
   const editJobsite = state.jobsites.find((jobsite) => jobsite.id === state.editJobsiteId) ?? null
-  const connection = connectionBanner(state.auth.status)
+  const connection = connectionBanner(
+    state.auth.status,
+    state.auth.status === 'preview_blocked' ? previewDriveFailureDetail() : null,
+  )
 
   const api = useMemo<AppApi>(
     () => ({

@@ -1,0 +1,43 @@
+name: CI
+
+# pull_request, not pull_request_target. This job checks out the pull request
+# and runs its code, so it must not receive secrets.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Test
+        run: npm test
+      - name: Workflows do not print secrets or publish GitHub Pages
+        run: npm run check:workflows
+      # person@example.com is a placeholder so this CI bundle is not an empty
+      # allowlist. It is not deployed. deploy.yml still stops the live site
+      # when the repository variable VITE_ALLOWED_EMAILS is empty.
+      - name: Production build
+        env:
+          VITE_ALLOWED_EMAILS: person@example.com
+        run: npm run build
+      - name: Production bundle has no fault-injection tools
+        env:
+          VITE_ALLOWED_EMAILS: person@example.com
+        run: npm run check:bundle
+      - name: Preview build
+        env:
+          VITE_GOOGLE_CLIENT_ID: ci-preview.apps.googleusercontent.com
+          VITE_PREVIEW_ALLOWED_EMAILS: person@example.com
+        run: npm run build:preview
