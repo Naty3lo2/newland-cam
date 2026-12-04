@@ -28,6 +28,19 @@ export const features: { archiveHide: boolean } = {
   archiveHide: true,
 }
 
+/**
+ * How long one upload attempt may wait. Another company changes these numbers
+ * here. They are not Newland-only. See `src/lib/uploadLimits.ts` for the names.
+ */
+export const uploadLimits = {
+  /** No new upload bytes for this long aborts that attempt. */
+  stallMs: 45_000,
+  /** One whole attempt, including folder lookup, cannot run longer than this. */
+  attemptMs: 5 * 60_000,
+  /** One Drive metadata request cannot run longer than this. */
+  requestMs: 45_000,
+} as const
+
 export const brand = {
   companyName: 'Newland General Construction',
   appName: 'Newland Cam',
@@ -99,6 +112,7 @@ export const brand = {
     'https://www.googleapis.com/auth/userinfo.email',
   ] as const,
   features,
+  upload: uploadLimits,
 } as const
 
 export type Brand = typeof brand

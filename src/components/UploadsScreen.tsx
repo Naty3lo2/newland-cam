@@ -1,25 +1,43 @@
-import { useEffect, useState, type ComponentType } from 'react'
+import { useEffect, useRef, useState, type ComponentType } from 'react'
 import { Image, Mic, RotateCcw } from 'lucide-react'
 import { resolveTag } from '../config/brand'
 import { getBlob } from '../lib/db'
 import { formatBytes, queueSummary, uploadStatusLabel } from '../lib/format'
+import { isRetryAllEligible } from '../lib/uploadQueue'
 import type { UploadMeta } from '../types'
 import { useApp } from '../state/useApp'
 
+function useTapGuard(): (action: () => void | Promise<void>) => void {
+  const locked = useRef(false)
+  return (action) => {
+    if (locked.current) return
+    locked.current = true
+    void Promise.resolve(action()).finally(() => {
+      locked.current = false
+    })
+  }
+}
+
 export function UploadsScreen() {
-  const { uploads, auth, online, retry, retryFailed, clearFinished, openDraftReview, copySavedNote, shareSavedNote } = useApp()
+  const { uploads, auth, online, retry, retryAll, cancelUpload, removeUpload, clearFinished, openDraftReview, copySavedNote, shareSavedNote } =
+    useApp()
+  const guardRetryAll = useTapGuard()
   const counts = {
     draft: uploads.filter((item) => item.status === 'draft').length,
     queued: uploads.filter((item) => item.status === 'queued').length,
     uploading: uploads.filter((item) => item.status === 'uploading').length,
     failed: uploads.filter((item) => item.status === 'failed').length,
+    cancelled: uploads.filter((item) => item.status === 'cancelled').length,
     done: uploads.filter((item) => item.status === 'done').length,
     duplicate: uploads.filter((item) => item.status === 'duplicate').length,
   }
   const connected = auth.status === 'signed_in'
   const drafts = uploads.filter((item) => item.status === 'draft')
-  const active = uploads.filter((item) => item.status === 'queued' || item.status === 'uploading' || item.status === 'failed')
+  const active = uploads.filter(
+    (item) => item.status === 'queued' || item.status === 'uploading' || item.status === 'failed' || item.status === 'cancelled',
+  )
   const finished = uploads.filter((item) => item.status === 'done' || item.status === 'duplicate')
+  const retryAllCount = uploads.filter((item) => isRetryAllEligible(item, new Set())).length
 
   return (
     <div className="flex flex-col pt-4 pb-6">
@@ -52,14 +70,15 @@ export function UploadsScreen() {
               Review {drafts.length} unsent photo{drafts.length === 1 ? '' : 's'}
             </button>
           )}
-          {counts.failed > 0 && (
+          {retryAllCount > 0 && (
             <button
               type="button"
-              onClick={() => void retryFailed()}
+              data-testid="retry-all"
+              onClick={() => guardRetryAll(() => retryAll())}
               className="pressable mt-3 flex min-h-12 items-center justify-center gap-2 rounded-2xl bg-[var(--nc-card)] text-[15px] font-semibold"
             >
               <RotateCcw size={16} aria-hidden />
-              Retry failed
+              Retry all
             </button>
           )}
           <ul className="mt-4 flex flex-col gap-2">
@@ -70,6 +89,8 @@ export function UploadsScreen() {
                 connected={connected}
                 online={online}
                 onRetry={() => void retry(item.id)}
+                onCancel={() => void cancelUpload(item.id)}
+                onRemove={() => void removeUpload(item.id)}
                 onCopy={() => void copySavedNote(item.id)}
                 onShare={() => void shareSavedNote(item.id)}
               />
@@ -108,6 +129,8 @@ function UploadRow({
   connected,
   online,
   onRetry,
+  onCancel,
+  onRemove,
   onCopy,
   onShare,
 }: {
@@ -115,9 +138,12 @@ function UploadRow({
   connected: boolean
   online: boolean
   onRetry: () => void
+  onCancel: () => void
+  onRemove: () => void
   onCopy: () => void
   onShare: () => void
 }) {
+  const guardRetry = useTapGuard()
   const label = uploadStatusLabel({
     status: item.status,
     connected,
@@ -125,7 +151,13 @@ function UploadRow({
     error: item.error,
     progress: item.progress,
     retryAfter: item.retryAfter,
+    progressKnown: item.progressKnown,
+    needsDriveAuth: item.needsDriveAuth,
+    attempts: item.attempts,
   })
+  const canRetry = item.status === 'failed' || item.status === 'cancelled' || item.status === 'queued'
+  const canCancel = item.status === 'uploading' || item.status === 'queued'
+  const showProgress = item.status === 'uploading' && item.progressKnown === true && item.progress > 0
   return (
     <li className="flex gap-3 rounded-2xl bg-[var(--nc-card)] p-3" data-testid={`upload-${item.status}`}>
       <div className="h-14 w-14 shrink-0 overflow-hidden rounded-xl">
@@ -142,19 +174,39 @@ function UploadRow({
         <p className="truncate text-[12px] text-[var(--nc-muted)]">
           {item.kind === 'note' ? (item.mimeType.startsWith('audio/') ? 'Voice recording' : 'Jobsite note') : resolveTag(item.tag)} · {formatBytes(item.byteSize)}
         </p>
-        <p className={`mt-1 text-[13px] leading-snug ${item.status === 'failed' ? 'text-[var(--nc-danger)]' : 'text-[var(--nc-muted)]'}`}>
+        <p
+          data-testid="upload-label"
+          className={`mt-1 text-[13px] leading-snug ${item.status === 'failed' ? 'text-[var(--nc-danger)]' : 'text-[var(--nc-muted)]'}`}
+        >
           {label}
         </p>
-        {item.status === 'uploading' && (
+        {showProgress && (
           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--nc-card-2)]">
             <div className="h-full bg-[var(--nc-gold)]" style={{ width: `${Math.round(item.progress * 100)}%` }} />
           </div>
         )}
-        {item.status === 'failed' && (
-          <button type="button" onClick={onRetry} className="mt-2 text-[13px] font-semibold text-[var(--nc-gold)]">
-            Retry
-          </button>
+        {(canRetry || canCancel) && (
+          <div className="mt-2 flex gap-4">
+            {canRetry && (
+              <button
+                type="button"
+                data-testid="retry-upload"
+                onClick={() => guardRetry(onRetry)}
+                className="text-[13px] font-semibold text-[var(--nc-gold)]"
+              >
+                Retry
+              </button>
+            )}
+            {canCancel && (
+              <button type="button" data-testid="cancel-upload" onClick={onCancel} className="text-[13px] font-semibold text-[var(--nc-gold)]">
+                Cancel
+              </button>
+            )}
+          </div>
         )}
+        <button type="button" data-testid="remove-upload" onClick={onRemove} className="mt-2 text-[13px] font-semibold text-[var(--nc-muted)]">
+          Remove
+        </button>
         {item.kind === 'note' && item.mimeType.startsWith('text/') && (
           <div className="mt-2 flex gap-4">
             <button type="button" data-testid="copy-note" onClick={onCopy} className="text-[13px] font-semibold text-[var(--nc-gold)]">

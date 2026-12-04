@@ -24,7 +24,11 @@ describe('old stuck photo', () => {
     const hash = await sha256Hex(blob)
     const built = buildOldStuckPhoto({ now: 1_700_000_000_000, hash, byteSize: blob.size })
     expect(uploadMetaKeysComplete).toBe(true)
-    expect(Object.keys(built.upload).sort()).toEqual([...UPLOAD_META_KEYS].sort())
+    const optional = new Set(['progressKnown', 'needsDriveAuth'])
+    const required = UPLOAD_META_KEYS.filter((key) => !optional.has(key))
+    expect(Object.keys(built.upload).sort()).toEqual([...required].sort())
+    expect(built.upload.progressKnown).toBeUndefined()
+    expect(built.upload.needsDriveAuth).toBeUndefined()
     const upload: UploadMeta = built.upload
     expect(upload.status).toBe('uploading')
     expect(upload.progress).toBe(0.02)

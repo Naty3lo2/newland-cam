@@ -143,6 +143,7 @@ export function driveFileMetadata(
     jobsiteFolderId,
     capturedAt: item.capturedAtIso ?? item.capturedAtLocal,
     kind: item.kind,
+    uploadId: item.id,
   })
   if (item.kind === 'photo') appProperties.tag = item.tag
   if (item.latitude != null && item.longitude != null) {

@@ -62,6 +62,8 @@ export const UPLOAD_META_KEYS = [
   'createdAt',
   'batchId',
   'keepBlob',
+  'progressKnown',
+  'needsDriveAuth',
 ] as const satisfies readonly (keyof UploadMeta)[]
 
 type Assert<T extends true> = T
@@ -216,8 +218,9 @@ const phoneStore: PreviewUploadStore = { putJobsite, putUpload, putBlob }
 
 /**
  * Writes the row the old build leaves behind: status uploading, progress 0.02,
- * a generated TEST PHOTO, and a test jobsite. The current queue only sends
- * rows marked queued, so this one sits still.
+ * a generated TEST PHOTO, and a test jobsite. Opening the app puts that row
+ * back on the queue. The optional progress fields are left off, the way an
+ * older phone stored it.
  */
 export async function seedOldStuckPhoto(store: PreviewUploadStore = phoneStore, now = Date.now()): Promise<UploadMeta> {
   const blob = testPhotoBlob()

@@ -66,7 +66,7 @@ export function PreviewTestTools() {
         ))}
       </select>
       <p className="mt-2 text-[12px] leading-snug text-[var(--nc-muted)]">
-        Never answer and stall leave the photo on Sending the way the old build did. The drop mode lets Drive store the file, then tells the app the connection failed. Set this back to Normal when you are done.
+        Never answer and stall stop making progress, then the queue retries. The drop mode lets Drive store the file, then tells the app the connection failed. The next try should find that file and not upload it again. Set this back to Normal when you are done.
       </p>
       <label className="mt-3 flex min-h-11 items-center gap-2 text-[14px]">
         <input
@@ -81,8 +81,9 @@ export function PreviewTestTools() {
         Shortened limits
       </label>
       <p className="mt-1 text-[12px] leading-snug text-[var(--nc-muted)]">
-        Saves stall {SHORTENED_UPLOAD_LIMITS.stallMs / 1000}s, attempt {SHORTENED_UPLOAD_LIMITS.attemptMs / 1000}s, request{' '}
-        {SHORTENED_UPLOAD_LIMITS.requestMs / 1000}s. This build does not time out a send. The upload-reliability change reads this choice.
+        When this is checked, a stall waits {SHORTENED_UPLOAD_LIMITS.stallMs / 1000}s, a whole attempt waits{' '}
+        {SHORTENED_UPLOAD_LIMITS.attemptMs / 1000}s, and one Drive request waits {SHORTENED_UPLOAD_LIMITS.requestMs / 1000}s.
+        The live app stays at 45 seconds, 5 minutes, and 45 seconds.
       </p>
       {note ? <p className="mt-2 text-[13px] leading-snug">{note}</p> : null}
     </details>

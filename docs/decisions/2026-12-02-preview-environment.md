@@ -77,7 +77,7 @@ What each answer does on main:
 
 `setShortenedUploadLimits` stores a choice. `SHORTENED_UPLOAD_LIMITS` is 2 seconds, 6 seconds, and 2 seconds. Nothing on main reads it, because this build does not time out a send. The checkbox only records the choice.
 
-After rebasing PR #10 (`cursor/upload-reliability-7a62`) onto this branch, point the new upload layer at this seam. Do not import `faultInjection.ts` from it.
+PR #10 is rebased onto this branch. The send path calls this seam from `src/lib/uploadTransfer.ts`. It does not import `faultInjection.ts`. The steps below are what that rebase did.
 
 1. In `src/lib/uploadTransfer.ts`, at the start of `fetchWithTimeout` and `sendBlobXhr`, call `consultUploadTransport({ phase: 'before-send', total })`.
    - `hang`: return a promise that never settles. Do not start `fetch` or the XHR.

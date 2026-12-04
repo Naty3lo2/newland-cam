@@ -71,6 +71,9 @@ export type AppApi = {
   openDraftReview: () => Promise<void>
   retry: (id: string) => Promise<void>
   retryFailed: () => Promise<void>
+  retryAll: () => Promise<void>
+  cancelUpload: (id: string) => Promise<void>
+  removeUpload: (id: string) => Promise<void>
   clearFinished: () => Promise<void>
   openVoice: () => void
   saveNote: (

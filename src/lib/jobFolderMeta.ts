@@ -34,7 +34,16 @@ export type StampJobIdResult =
   | { ok: true; jobId: string; outcome: 'existing' | 'stamped' | 'adopted' }
   | { ok: false; reason: 'unknown' }
 
-const BUSY_UPLOAD_STATUSES = new Set(['queued', 'uploading'])
+/**
+ * A queued row is still going out. An `uploading` row counts only while this
+ * phone has a live attempt (`active !== false`). An orphaned uploading row,
+ * a failed row, and a cancelled row do not block Archive or Hide.
+ */
+export function uploadBlocksArchive(item: { status: string; active?: boolean }): boolean {
+  if (item.status === 'queued') return true
+  if (item.status === 'uploading') return item.active !== false
+  return false
+}
 
 export function isJobStatus(value: string): value is JobStatus {
   return (JOB_STATUSES as readonly string[]).includes(value)
@@ -84,20 +93,21 @@ export function isMarkerFresh(atMs: number, now: number, expiryMs = UPLOAD_MARKE
 }
 
 /**
- * True when this phone still has a queued or in-progress upload for the job,
- * or a remote marker is newer than the expiry. An unknown marker does not
- * throw and does not, by itself, count as busy.
+ * True when this phone still has a queued upload, or an uploading row that is
+ * still a live attempt, or a remote marker is newer than the expiry.
+ * An orphaned uploading row (`active: false`), a failed row, and a cancelled
+ * row do not count. An unknown marker does not throw and does not, by itself, count as busy.
  */
 export function isUploadBusy(
   job: { id: string },
   input: {
-    uploads: readonly { jobsiteId: string | null; status: string }[]
+    uploads: readonly { jobsiteId: string | null; status: string; active?: boolean }[]
     marker: { atMs: number } | null | 'unknown'
     now: number
     expiryMs?: number
   },
 ): boolean {
-  const localBusy = input.uploads.some((item) => item.jobsiteId === job.id && BUSY_UPLOAD_STATUSES.has(item.status))
+  const localBusy = input.uploads.some((item) => item.jobsiteId === job.id && uploadBlocksArchive(item))
   if (localBusy) return true
   if (input.marker == null || input.marker === 'unknown') return false
   return isMarkerFresh(input.marker.atMs, input.now, input.expiryMs)
